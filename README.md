@@ -1,17 +1,17 @@
 # Agam — Effortless Home Discovery
 
-Agam is a full-stack LangGraph real estate assistant with a Python
-backend and a React chat widget. It coordinates lead intake, property-search
-criteria, database lookup, Google Calendar scheduling, and chat, SMS, and voice
-entry points, with human approval before sensitive appointment actions.
+Agam is a real estate assistant with a Python backend and a React chat widget.
+It helps with lead intake, property search preferences, and Google Calendar
+scheduling through chat, SMS, and voice. Sensitive appointment actions require
+human approval.
 
 
 ## Backend: LangGraph Real Estate Agent
 
 ### Key Features
 
-1. **Property Information Inquiry**  
-   - Provides detailed property information, including square footage, pricing, condition, and amenities.
+1. **Property Search Preferences**
+   - Captures details such as location, budget, and bedroom count. Listing lookup requires a property data source, which is currently unavailable.
 
 2. **Appointment Scheduling**  
    - Integrates with Google Calendar to facilitate the scheduling of property viewings and consultations.
@@ -28,7 +28,7 @@ entry points, with human approval before sensitive appointment actions.
 
 1. **Initialization**: Starts at the `__start__` node.
 2. **Main Interaction Hub**: The `main_agent` directs users to specific functionalities.
-3. **Property Inquiry Process**: Routes users to `search_criteria_agent` and `query_database`.
+3. **Property Search Preferences**: `search_criteria_agent` records the requested criteria and explains that listing lookup is unavailable.
 4. **Appointment Management**: Guides users through the `appointment_agent` and `appointment_tools`.
 5. **Human-in-the-Loop**: Ensures accuracy for complex tasks.
 6. **Conclusion of Interaction**: Returns to `main_agent` and ends at `__end__` node.
@@ -44,11 +44,9 @@ entry points, with human approval before sensitive appointment actions.
    - Create a `.env` file in the root directory of the project.
    - Add the necessary environment variables.
 
-3. **Download and set up data**  
-   - Download the real estate dataset from [Kaggle](https://www.kaggle.com/datasets/ahmedshahriarsakib/usa-real-estate-dataset) and place it in the `/data` folder.
-   - Run `csv_to_sql.py` to convert the CSV file into an SQL database.
+   - For appointment scheduling, set `GOOGLE_CALENDAR_ID` to the intended calendar ID. Set it to `primary` to explicitly use the authenticated account's primary calendar.
 
-4. **Run the main application**  
+3. **Run the main application**
    - Terminal: `python main.py`
    - Local server: 
      1. Run the `ngrok.exe` file.
