@@ -1,0 +1,34 @@
+.env
+/backend/venv
+/backend/token.json
+/backend/credentials.json
+/backend/src/__pycache__
+*__pycache__
+
+/frontend/node_modules
+/frontend/.next 
+/frontend/public
+/frontend/out/
+/frontend/coverage
+/frontend/build
+/frontend/dist/
+
+
+
+# production
+/build
+
+
+
+# debug
+/frontend/npm-debug.log*
+/frontend/yarn-debug.log*
+/frontend/yarn-error.log*
+
+
+# vercel
+/frontend/.vercel
+
+# typescript
+*.tsbuildinfo
+/frontend/next-env.d.ts
