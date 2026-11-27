@@ -1,134 +1,961 @@
 # Agam — Effortless Home Discovery
 
-Agam is a real estate assistant with a Python backend and a React chat widget.
-It helps with lead intake, property search preferences, and Google Calendar
-scheduling through chat, SMS, and voice. Sensitive appointment actions require
-human approval.
+**Less searching. More finding.**
 
+Agam is a multi-agent home discovery platform designed to simplify house hunting by reducing manual searches, repetitive enquiries and appointment scheduling efforts. It enables users to discover properties based on their budget, location and personal preferences through a unified conversational interface.
 
-## Backend: LangGraph Real Estate Agent
+Powered by specialized AI agents, Agam coordinates property discovery, contextual interactions and appointment management across web chat, SMS and voice calls.
 
-### Key Features
+---
 
-1. **Property Search Preferences**
-   - Captures details such as location, budget, and bedroom count. Listing lookup requires a property data source, which is currently unavailable.
+## Overview
 
-2. **Appointment Scheduling**  
-   - Integrates with Google Calendar to facilitate the scheduling of property viewings and consultations.
+Finding a home often involves browsing multiple property platforms, repeatedly applying search filters, comparing listings, contacting property representatives and coordinating site visits.
 
-3. **Multi-Platform Access**  
-   - Accessible through chat-widgets, text messaging, and phone calls, ensuring real-time communication with clients across various channels.
+Agam aims to streamline this fragmented experience by allowing users to describe their requirements naturally and letting specialized agents handle the underlying discovery and coordination workflows.
 
-4. **24/7 Availability**  
-   - Operates around the clock, ensuring no inquiries go unanswered, reducing missed opportunities, and enhancing client satisfaction.
+The platform combines agentic AI, structured property retrieval, real-time communication and human-in-the-loop execution to provide a more convenient home-finding experience.
 
-### Application Workflow
+## Problem Statement
 
-![AI agents graph](backend/graph.png)
+Traditional home discovery platforms require users to:
 
-1. **Initialization**: Starts at the `__start__` node.
-2. **Main Interaction Hub**: The `main_agent` directs users to specific functionalities.
-3. **Property Search Preferences**: `search_criteria_agent` records the requested criteria and explains that listing lookup is unavailable.
-4. **Appointment Management**: Guides users through the `appointment_agent` and `appointment_tools`.
-5. **Human-in-the-Loop**: Ensures accuracy for complex tasks.
-6. **Conclusion of Interaction**: Returns to `main_agent` and ends at `__end__` node.
+- Manually browse numerous property listings.
+- Repeatedly configure location, budget and configuration filters.
+- Compare properties across different platforms.
+- Identify outdated or duplicate listings.
+- Contact property representatives for additional information.
+- Coordinate appointments and site visits manually.
 
-### Backend Setup
+These repetitive activities increase the time and effort involved in finding a suitable home.
 
-1. **Install dependencies**  
-   ```bash
-   pip install -r requirements.txt
-   ```
+Agam addresses these challenges through a unified, context-aware assistance platform, with multi-source discovery and automated listing comparison planned as extensions to its existing capabilities.
 
-2. **Set up environment variables**  
-   - Create a `.env` file in the root directory of the project.
-   - Add the necessary environment variables.
+## Key Features
 
-   - For appointment scheduling, set `GOOGLE_CALENDAR_ID` to the intended calendar ID. Set it to `primary` to explicitly use the authenticated account's primary calendar.
+### 1. Intelligent Property Discovery
 
-3. **Run the main application**
-   - Terminal: `python main.py`
-   - Local server: 
-     1. Run the `ngrok.exe` file.
-     2. Start the server: `uvicorn app-retell.server:app --reload`
+- Search for homes using natural language rather than complex search filters.
+- Extract structured requirements such as location, budget, bedrooms and bathrooms.
+- Retrieve matching properties using parameterized database queries.
+- Refine existing searches through follow-up conversations.
+- Maintain property preferences throughout an active session.
 
-## Frontend: Agam Chat Widget
+### 2. Multi-Agent Orchestration
 
-### Features
+- Coordinate specialized AI agents through a LangGraph state machine.
+- Dynamically identify customer intent and route requests to the appropriate agent.
+- Maintain shared conversational state across agent workflows.
+- Separate property discovery and appointment management into dedicated execution paths.
+- Handle task completion and agent handoffs through conditional routing.
 
-- Real-time chat interface with an AI assistant
-- Responsive design for various screen sizes
-- WebSocket integration for live communication
-- Tailwind CSS for styling
-- TypeScript for type safety
+### 3. Automated Appointment Management
 
-### Frontend Setup
+- Integrate with Google Calendar for appointment scheduling.
+- Retrieve existing appointments and calendar information.
+- Check availability and identify scheduling conflicts.
+- Create, reschedule and cancel appointments.
+- Require explicit user approval before sensitive calendar modifications.
 
-1. **Install dependencies**:
-   ```bash
-   npm install
-   ```
-   or
-   ```bash
-   yarn install
-   ```
+Calendar appointments do not independently establish confirmation from an external property owner or representative.
 
-2. Create a `.env` file in the root directory and add any necessary environment variables.
+### 4. Omnichannel Communication
 
-### Development
+- Responsive web-based chat interface.
+- Real-time bidirectional communication through WebSockets.
+- SMS communication through Twilio.
+- AI-powered voice interactions through Retell AI.
+- Shared agent execution logic across communication channels.
 
-To run the development server:
+### 5. Context-Aware Assistance
 
+- Maintain session-level conversational history.
+- Retain structured property search preferences.
+- Support follow-up queries without requiring users to repeat their requirements.
+- Maintain separate conversation threads.
+- Update search criteria dynamically as user preferences evolve.
+
+### 6. Live Multi-Source Property Discovery — Planned
+
+- Search accessible property platforms and authorized data sources dynamically.
+- Retrieve updated listing information from multiple sources.
+- Extract property details into a standardized structured format.
+- Identify duplicate and inconsistent listings.
+- Rank properties according to customer preferences.
+- Provide original listing links and last-checked timestamps.
+- Reduce repetitive searches through intelligent caching.
+
+---
+
+## System Architecture
+
+Agam uses a hierarchical multi-agent architecture in which a central supervisor coordinates specialized agents and deterministic processing components.
+
+### Existing Architecture
+
+```mermaid
+flowchart TD
+    U[Customer]
+
+    U --> W[Web Chat]
+    U --> S[SMS]
+    U --> V[Voice Call]
+
+    W --> B[FastAPI Backend]
+    S --> B
+    V --> B
+
+    B --> M[Supervisor Agent]
+
+    M --> |Property Search| C[Search Criteria Agent]
+    M --> |Appointment Request| A[Appointment Agent]
+    M --> |General Enquiry| R[Customer Response]
+
+    C --> Q[Parameterized SQL Query]
+    Q --> D[(SQLite Property Database)]
+    D --> M
+
+    A --> T{Tool Classification}
+
+    T --> |Read-only Operation| G[Google Calendar API]
+    T --> |Sensitive Operation| H[Human Approval]
+
+    H --> |Approved| G
+    H --> |Rejected| A
+
+    G --> A
+    A --> R
+
+    M --> R
+    R --> U
 ```
-npm run dev
+
+### Proposed Live Discovery Architecture
+
+```mermaid
+flowchart TD
+    U[Customer Request] --> S[Supervisor Agent]
+    S --> C[Search Criteria Agent]
+
+    C --> K{Fresh Cached Results?}
+
+    K --> |Yes| R[Retrieve Cached Listings]
+    K --> |No| D[Live Discovery Agent]
+
+    D --> P1[Search APIs]
+    D --> P2[Authorized Property APIs]
+    D --> P3[Permitted Web Extraction]
+
+    P1 --> E[Listing Extraction]
+    P2 --> E
+    P3 --> E
+
+    E --> V[Schema Validation]
+    V --> X[Duplicate Detection]
+    X --> N[Property Ranking]
+
+    N --> DB[(Property Database)]
+    DB --> CACHE[(Search Cache)]
+
+    R --> O[Consolidated Property Results]
+    N --> O
+
+    O --> U2[Customer Selection]
+    U2 --> A[Appointment Agent]
+    A --> H[Human Approval]
+    H --> G[Calendar Integration]
 ```
-or
-```
-yarn dev
-```
 
-Open [http://localhost:5173](http://localhost:5173) to view it in the browser.
+---
 
-### Building for Production
+## Multi-Agent Architecture
 
-To create a production build:
+### Supervisor Agent
 
-```
-npm run build
-```
-or
-```
-yarn build
-```
+The Supervisor Agent acts as the primary interaction layer responsible for understanding customer requests and coordinating specialized workflows.
 
-### Usage
+Responsibilities:
 
-To use the ChatbotWidget in your React application:
+- Intent recognition.
+- Customer interaction.
+- Dynamic agent routing.
+- Task delegation.
+- Follow-up question generation.
+- Response synthesis.
+- Workflow coordination.
 
-```jsx
-import ChatbotWidget from './components/chatbot-widget'
+### Search Criteria Agent
 
-function App() {
-  return (
-    <div className="App">
-      <ChatbotWidget websiteId="your-website-id" />
-    </div>
-  )
+The Search Criteria Agent translates unstructured natural language requests into structured property search parameters.
+
+Supported parameters in the current implementation include:
+
+- City.
+- State.
+- Minimum number of bedrooms.
+- Minimum number of bathrooms.
+- Minimum price.
+- Maximum price.
+
+The agent also uses previous search criteria to interpret follow-up requests and maintain contextual continuity.
+
+### Appointment Agent
+
+The Appointment Agent manages scheduling workflows through Google Calendar integration.
+
+Responsibilities:
+
+- Calendar availability checking.
+- Existing appointment retrieval.
+- Scheduling conflict detection.
+- Appointment creation.
+- Appointment modification.
+- Appointment cancellation.
+- Human approval before sensitive operations.
+
+### Live Discovery Agent — Planned
+
+The Live Discovery Agent will retrieve property information from accessible online sources instead of relying exclusively on a static property dataset.
+
+Responsibilities:
+
+- Generate search queries from structured customer requirements.
+- Discover relevant property listings.
+- Execute concurrent searches across supported sources.
+- Retrieve listing URLs and available property information.
+- Handle unavailable sources and incomplete results.
+- Record data retrieval timestamps.
+
+### Listing Validation and Ranking — Planned
+
+A combination of deterministic processing and selective LLM-based extraction will consolidate retrieved listings into useful search results.
+
+Responsibilities:
+
+- Normalize listing information.
+- Validate data against structured schemas.
+- Identify duplicate listings.
+- Detect inconsistent property information.
+- Filter listings based on mandatory customer requirements.
+- Rank properties based on preference matching.
+- Track listing freshness and source attribution.
+
+---
+
+## Application Workflow
+
+### Step 1 — Customer Interaction
+
+The customer communicates with Agam through web chat, SMS or a voice call.
+
+Example:
+
+> Find me a 2BHK apartment in Chennai under ₹25,000 per month.
+
+### Step 2 — Intent Recognition
+
+The Supervisor Agent identifies the request as a property discovery task and delegates it to the Search Criteria Agent.
+
+### Step 3 — Requirement Extraction
+
+The Search Criteria Agent converts the request into structured parameters.
+
+```json
+{
+  "city": "Chennai",
+  "min_bedroom": 2,
+  "max_price": 25000,
+  "listing_type": "rent",
+  "price_period": "monthly",
+  "currency": "INR"
 }
 ```
 
-Replace `"your-website-id"` with the appropriate identifier for your website.
+The example represents the proposed Indian housing search schema. Rental classification, monthly pricing and currency support require extensions to the original database schema.
 
-### Configuration
+### Step 4 — Property Retrieval
 
-- The WebSocket connection URL is currently set to `ws://127.0.0.1:8000/ws/${websiteId}/${threadId}`. Update this in `chatbot-widget.tsx` if your backend is hosted elsewhere.
-- Tailwind CSS configuration can be modified in `tailwind.config.js`.
-- TypeScript configuration is split between `tsconfig.json`, `tsconfig.app.json`, and `tsconfig.node.json`.
+The existing implementation queries a structured SQLite property database.
+
+The proposed live discovery implementation will instead:
+
+1. Check for recently cached matching listings.
+2. Search accessible external property sources when necessary.
+3. Extract available property information.
+4. Normalize and validate the retrieved records.
+5. Remove duplicates.
+6. Rank matching listings.
+7. Return consolidated results with original source links.
+
+### Step 5 — Search Refinement
+
+Users can modify their requirements naturally.
+
+Example:
+
+> Increase my budget to ₹30,000 and show me apartments with at least two bathrooms.
+
+The Search Criteria Agent updates the relevant parameters while retaining compatible existing preferences.
+
+### Step 6 — Appointment Scheduling
+
+Once the customer selects a property, the Appointment Agent assists with scheduling a viewing.
+
+The agent:
+
+- Retrieves the required appointment information.
+- Checks connected calendar availability.
+- Requests user confirmation.
+- Creates the calendar appointment after approval.
+
+External property representative confirmation must be obtained separately unless an authorized booking integration is available.
+
+### Step 7 — Contextual Continuity
+
+Agam maintains conversation history and search preferences throughout the active session, enabling continuous interaction without repeatedly collecting the same information.
+
+---
+
+## Live Property Discovery — Proposed Implementation
+
+Agam's planned discovery layer will combine web search, authorized APIs and structured extraction to retrieve updated property information.
+
+### Multi-Source Search
+
+Potential Indian housing data sources include:
+
+- Housing.com
+- Magicbricks
+- 99acres
+- NoBroker
+- Independent property developer websites
+- Authorized property listing APIs
+
+Integration with these platforms is subject to API availability, licensing agreements, website terms and access permissions.
+
+### Search and Extraction Pipeline
+
+```text
+Customer Requirements
+        ↓
+Structured Search Criteria
+        ↓
+Parallel Multi-Source Discovery
+        ↓
+Property Information Extraction
+        ↓
+Schema Validation
+        ↓
+Data Normalization
+        ↓
+Duplicate Detection
+        ↓
+Preference-Based Ranking
+        ↓
+Consolidated Search Results
+```
+
+### Standardized Property Schema
+
+```json
+{
+  "listing_id": "unique-listing-id",
+  "title": "2BHK Apartment",
+  "property_type": "apartment",
+  "listing_type": "rent",
+  "city": "Chennai",
+  "locality": "Velachery",
+  "state": "Tamil Nadu",
+  "bedrooms": 2,
+  "bathrooms": 2,
+  "price": 25000,
+  "currency": "INR",
+  "price_period": "monthly",
+  "area_sqft": 1100,
+  "amenities": [
+    "Parking",
+    "Lift"
+  ],
+  "source": "Property listing provider",
+  "source_url": "https://example.com/listing",
+  "availability_status": "unconfirmed",
+  "last_checked_at": null
+}
+```
+
+This is an illustrative schema for the proposed discovery layer, not an actual retrieved listing.
+
+### Duplicate Detection
+
+The same property may appear across multiple listing platforms.
+
+Agam will identify potential duplicates using combinations of:
+
+- Normalized addresses.
+- Geographic coordinates when available.
+- Property configuration.
+- Listing descriptions.
+- Price similarity.
+- Source identifiers.
+- Image similarity where permitted.
+
+Potential duplicates will be grouped while preserving their original source references.
+
+### Property Ranking
+
+Properties will be ranked using a configurable preference-matching strategy.
+
+Potential ranking factors include:
+
+- Budget compatibility.
+- Location relevance.
+- Bedroom and bathroom requirements.
+- Preferred amenities.
+- Data completeness.
+- Listing freshness.
+- Proximity to requested landmarks.
+
+Mandatory constraints will be applied before preference-based ranking.
+
+### Intelligent Caching
+
+A hybrid retrieval architecture will reduce redundant web searches and improve response efficiency.
+
+- PostgreSQL stores normalized property records.
+- Redis caches recent search results.
+- Configurable expiration policies control cache freshness.
+- Stale records trigger refresh operations.
+- Individual listings can be rechecked before scheduling.
+
+Listing freshness indicates when information was retrieved, not guaranteed property availability.
+
+---
+
+## Technology Stack
+
+### Implemented Stack
+
+| Category | Technologies |
+|---|---|
+| Programming Languages | Python, TypeScript |
+| Agent Orchestration | LangGraph |
+| AI Framework | LangChain |
+| Language Model | GPT-4o-mini |
+| Backend | FastAPI, Uvicorn |
+| Frontend | React, TypeScript, Vite |
+| UI Styling | Tailwind CSS, Framer Motion |
+| Database | SQLite |
+| Database Toolkit | SQLAlchemy |
+| Data Processing | Pandas |
+| Data Validation | Pydantic |
+| Real-Time Communication | WebSockets |
+| Voice Communication | Retell AI |
+| SMS Communication | Twilio |
+| Calendar Integration | Google Calendar API |
+| Authorization | Google OAuth 2.0 |
+| Agent Observability | LangSmith |
+
+### Planned Extensions
+
+| Category | Technologies |
+|---|---|
+| Web Search | Tavily |
+| Structured Web Extraction | Firecrawl, BeautifulSoup |
+| Browser Automation | Playwright |
+| Concurrent Processing | AsyncIO, HTTPX |
+| Production Database | PostgreSQL |
+| Caching | Redis |
+| Geospatial Processing | PostGIS, OpenStreetMap |
+| Testing | Pytest, FastAPI TestClient |
+| Containerization | Docker, Docker Compose |
+
+---
+
+## Project Structure
+
+The current application is organized into separate frontend and backend modules.
+
+```text
+Agam/
+├── backend/
+│   ├── app-retell/
+│   │   ├── adapters.py
+│   │   ├── custom_types.py
+│   │   ├── message_handler.py
+│   │   ├── mock_llm_client.py
+│   │   ├── server.py
+│   │   └── voice_llm_client.py
+│   ├── data/
+│   │   └── csv_to_sql.py
+│   ├── src/
+│   │   ├── graph.py
+│   │   ├── graph_nodes/
+│   │   │   ├── main_agent.py
+│   │   │   ├── search_criteria_agent.py
+│   │   │   ├── database_query_node.py
+│   │   │   └── appointment_agent.py
+│   │   └── util/
+│   │       ├── appointment_tools.py
+│   │       ├── create_node.py
+│   │       ├── g_cal_functions.py
+│   │       ├── general_tools.py
+│   │       ├── prompts.py
+│   │       └── state.py
+│   ├── graph.png
+│   ├── main.py
+│   └── requirements.txt
+├── frontend/
+│   ├── src/
+│   │   ├── components/
+│   │   │   └── chatbot-widget.tsx
+│   │   ├── assets/
+│   │   ├── lib/
+│   │   ├── App.tsx
+│   │   └── main.tsx
+│   ├── package.json
+│   ├── tailwind.config.js
+│   ├── tsconfig.json
+│   └── vite.config.ts
+├── .gitignore
+├── LICENSE
+└── README.md
+```
+
+---
+
+## Getting Started
+
+### Prerequisites
+
+- Python 3.10 or newer.
+- Node.js 18 or newer.
+- npm.
+- OpenAI API credentials.
+- Google Cloud project with Google Calendar API enabled.
+- Retell AI credentials for voice integration.
+- Twilio credentials for SMS integration.
+- ngrok or an equivalent HTTPS tunnel for local webhook testing.
+
+### 1. Clone the Repository
+
+Clone your Agam repository and navigate into its root directory.
+
+For the original upstream implementation:
+
+```bash
+git clone https://github.com/saminkhan1/real-estate-ai-agent.git Agam
+cd Agam
+```
+
+### 2. Backend Setup
+
+Navigate to the backend directory:
+
+```bash
+cd backend
+```
+
+Create a virtual environment:
+
+```bash
+python -m venv .venv
+```
+
+Activate the environment on Linux or macOS:
+
+```bash
+source .venv/bin/activate
+```
+
+For Windows PowerShell:
+
+```powershell
+.venv\Scripts\Activate.ps1
+```
+
+Install dependencies:
+
+```bash
+pip install -r requirements.txt
+```
+
+Install additional dependencies used by the dataset ingestion and CLI scripts but omitted from the original dependency manifest:
+
+```bash
+pip install pandas sqlalchemy ipython
+```
+
+### 3. Environment Configuration
+
+Create a `.env` file inside the backend directory.
+
+```env
+OPENAI_API_KEY=your_openai_api_key
+
+LANGCHAIN_API_KEY=your_langsmith_api_key
+LANGCHAIN_TRACING_V2=true
+LANGCHAIN_PROJECT=Agam
+
+RETELL_API_KEY=your_retell_api_key
+
+TWILIO_ACCOUNT_SID=your_twilio_account_sid
+TWILIO_AUTH_TOKEN=your_twilio_auth_token
+```
+
+Configure Google OAuth credentials separately according to the calendar authentication implementation.
+
+The following variables are proposed for future integrations and are not required by the existing property retrieval workflow:
+
+```env
+TAVILY_API_KEY=your_tavily_api_key
+FIRECRAWL_API_KEY=your_firecrawl_api_key
+
+DATABASE_URL=postgresql://user:password@localhost:5432/agam
+REDIS_URL=redis://localhost:6379/0
+```
+
+Never commit API keys, OAuth tokens or other sensitive credentials to version control.
+
+### 4. Property Database Setup
+
+The current implementation uses the USA Real Estate Dataset available on Kaggle.
+
+Dataset:
+
+https://www.kaggle.com/datasets/ahmedshahriarsakib/usa-real-estate-dataset
+
+Download the dataset and place the CSV file at:
+
+```text
+backend/data/realtor-data.csv
+```
+
+Generate the SQLite database:
+
+```bash
+python data/csv_to_sql.py
+```
+
+The generated database is used by the property retrieval node.
+
+For Indian housing discovery, replace the dataset with appropriately licensed Indian property records and extend the database schema to support locality, rental classification, INR pricing and monthly rent.
+
+### 5. Start the Backend
+
+From the backend directory:
+
+```bash
+uvicorn app-retell.server:app --reload
+```
+
+The backend will typically be available at:
+
+```text
+http://127.0.0.1:8000
+```
+
+### 6. Start the Frontend
+
+Open a separate terminal and navigate to the frontend directory:
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+The frontend development server will typically be available at:
+
+```text
+http://localhost:5173
+```
+
+### 7. Run the CLI
+
+The application also supports terminal-based interaction.
+
+From the backend directory:
+
+```bash
+python main.py
+```
+
+Choose between predefined queries and interactive customer requests.
+
+### 8. Configure External Integrations
+
+Configure the following services as required:
+
+- Google Calendar OAuth credentials and calendar permissions.
+- Twilio SMS webhooks.
+- Retell AI custom LLM WebSocket endpoint.
+- Public HTTPS endpoint for receiving external webhooks.
+
+The existing frontend WebSocket URL is hardcoded to localhost and should be updated when deploying the backend remotely.
+
+---
+
+## API and Communication Endpoints
+
+| Endpoint | Protocol | Purpose |
+|---|---|---|
+| `/` | HTTP GET | Backend root endpoint |
+| `/ws/{website_id}/{thread_id}` | WebSocket | Real-time website chat |
+| `/sms` | HTTP POST | Incoming Twilio SMS messages |
+| `/retell-webhook` | HTTP POST | Retell AI webhook events |
+| `/retell-llm-websocket/{call_id}` | WebSocket | Voice agent communication |
+
+---
+
+## Human-in-the-Loop Execution
+
+Agam separates calendar operations into read-only and sensitive actions.
+
+### Read-Only Operations
+
+- Retrieve existing appointments.
+- Retrieve calendar information.
+- Check calendar availability.
+- Retrieve free/busy information.
+
+### Sensitive Operations
+
+- Create appointments.
+- Modify appointments.
+- Delete appointments.
+
+Sensitive actions trigger a LangGraph execution interruption, allowing the user to explicitly approve or reject the proposed operation before execution.
+
+```mermaid
+flowchart TD
+    A[Agent Requests Calendar Modification]
+    A --> B[Pause Execution]
+    B --> C[Request User Approval]
+    C --> D{Approved?}
+    D --> |Yes| E[Execute Calendar Operation]
+    D --> |No| F[Reject Operation]
+    E --> G[Return Execution Result]
+    F --> H[Continue Conversation]
+```
+
+This approach provides greater control over external actions and helps prevent unintended calendar modifications.
+
+---
+
+## Security and Reliability
+
+### Existing Mechanisms
+
+- Parameterized SQL queries.
+- Structured LLM output validation.
+- Session-specific conversation identifiers.
+- Human approval for sensitive calendar operations.
+- Google OAuth-based calendar authorization.
+- Retell webhook signature verification.
+- Environment-based API credential configuration.
+
+### Planned Hardening
+
+- Persistent user authentication and authorization.
+- Secure session management.
+- Webhook signature validation across external integrations.
+- API rate limiting.
+- Restricted CORS configuration.
+- Persistent conversation checkpointing.
+- Encrypted credential storage.
+- External request timeouts and retry policies.
+- Source-level access controls.
+- Prompt injection protection for retrieved web content.
+- Comprehensive error handling and automated testing.
+
+Retrieved website content will be treated as untrusted data and will not be permitted to override agent instructions or authorize external actions.
+
+---
+
+## Use Cases
+
+### Home Buyers
+
+Discover properties within a specified budget, refine housing preferences and coordinate property viewings.
+
+### Tenants
+
+Find rental homes based on location, monthly budget and configuration once rental-specific listing support is introduced.
+
+### Working Professionals
+
+Reduce repetitive search activities and manage property-related interactions through a unified interface.
+
+### Property Agencies
+
+Automate initial customer enquiries, collect structured requirements and assist with appointment scheduling.
+
+### Relocating Individuals
+
+Explore properties in unfamiliar locations and refine searches through contextual interactions.
+
+---
+
+## Key Differentiators
+
+### Customer-Centric Discovery
+
+Users describe what they need instead of repeatedly configuring complex search filters.
+
+### Specialized Agent Workflows
+
+Dedicated agents independently handle requirement extraction, customer interaction and appointment management.
+
+### Unified Communication
+
+The same underlying agent workflow supports multiple customer interaction channels.
+
+### Controlled Automation
+
+Sensitive calendar operations require explicit confirmation rather than unrestricted autonomous execution.
+
+### Extensible Data Architecture
+
+The proposed discovery layer replaces dependence on a static dataset with authorized multi-source retrieval, normalized property records and freshness-aware caching.
+
+---
+
+## Performance and Evaluation
+
+Agam's performance will be evaluated using measurable technical and customer-centric metrics.
+
+| Metric | Measurement |
+|---|---|
+| Search Relevance | Percentage of results satisfying customer requirements |
+| Requirement Extraction Accuracy | Correct extraction of structured search parameters |
+| Task Completion Rate | Successfully completed customer workflows |
+| Response Latency | Time from customer request to useful response |
+| Search Coverage | Number of accessible sources and unique listings retrieved |
+| Duplicate Detection Precision | Correctness of identified duplicate listings |
+| Listing Freshness | Time elapsed since listing retrieval or revalidation |
+| Appointment Success Rate | Successful approved calendar operations |
+| Customer Interaction Effort | Number of interactions required to complete a task |
+| Inference Cost | Average LLM and external API cost per completed task |
+| Agent Routing Accuracy | Correct selection of specialized agent workflows |
+
+No numerical performance improvements are claimed until these metrics have been benchmarked.
+
+---
+
+## Development Roadmap
+
+### Phase 1 — Core Agentic Assistance
+
+- [x] LangGraph-based agent orchestration
+- [x] Supervisor Agent
+- [x] Search Criteria Agent
+- [x] Appointment Agent
+- [x] Structured property retrieval
+- [x] Session-level conversational memory
+- [x] WebSocket-based chat interface
+- [x] Google Calendar integration
+- [x] Human-in-the-loop calendar execution
+- [x] Twilio SMS integration code
+- [x] Retell AI voice integration code
+
+### Phase 2 — Live Property Discovery
+
+- [ ] Indian housing data schema
+- [ ] Rental and purchase classification
+- [ ] INR and monthly pricing support
+- [ ] Tavily search integration
+- [ ] Authorized property source connectors
+- [ ] Parallel multi-source discovery
+- [ ] Structured listing extraction
+- [ ] Source attribution
+- [ ] Listing freshness tracking
+
+### Phase 3 — Property Intelligence
+
+- [ ] Duplicate listing detection
+- [ ] Preference-based property ranking
+- [ ] PostgreSQL migration
+- [ ] Redis caching
+- [ ] Geospatial property search
+- [ ] Landmark proximity analysis
+- [ ] Personalized search refinement
+
+### Phase 4 — Production Readiness
+
+- [ ] Persistent conversation memory
+- [ ] User authentication
+- [ ] Automated integration testing
+- [ ] API rate limiting
+- [ ] Secure webhook validation
+- [ ] Docker containerization
+- [ ] Deployment automation
+- [ ] Performance benchmarking
+- [ ] Multilingual communication
+
+---
+
+## Current Limitations
+
+- The existing property search relies on a static US property dataset.
+- The current database query returns a maximum of two matching listings.
+- The current ingestion schema does not include amenities or property area.
+- Conversation checkpoints are stored in memory and do not survive server restarts.
+- Outbound appointment confirmation SMS functionality is currently a placeholder.
+- Live property discovery and cross-platform ranking are planned enhancements.
+- Calendar scheduling does not guarantee confirmation from property representatives.
+- External service availability depends on valid credentials, configuration and provider access.
+- Automated external data retrieval must comply with applicable source permissions and licensing requirements.
+
+---
 
 ## Contributing
 
-Contributions are welcome! Please feel free to submit a Pull Request for either the backend or frontend components.
+Contributions are welcome in areas including:
+
+- Multi-agent orchestration.
+- Property data integrations.
+- Structured information extraction.
+- Search optimization.
+- Frontend development.
+- Voice and messaging integrations.
+- Security and reliability.
+- Documentation and testing.
+
+To contribute:
+
+1. Fork the repository.
+2. Create a feature branch.
+3. Implement your changes.
+4. Add relevant tests and documentation.
+5. Submit a pull request describing the changes.
+
+---
+
+## Acknowledgements
+
+Agam builds upon the open-source implementation provided by:
+
+- [LangGraph](https://github.com/langchain-ai/langgraph) — stateful agent orchestration.
+- [LangChain](https://github.com/langchain-ai/langchain) — LLM application development.
+- [FastAPI](https://github.com/fastapi/fastapi) — backend API framework.
+- [React](https://github.com/facebook/react) — frontend development.
+- [Retell AI](https://www.retellai.com/) — voice communication.
+- [Twilio](https://www.twilio.com/) — messaging infrastructure.
 
 ## License
 
-This project is licensed under the GNU General Public License v3.0. See the LICENSE file in the backend directory for details.
+This project is derived from an implementation licensed under the GNU General Public License v3.0 (GPL-3.0).
+
+Redistribution and modification must comply with the applicable GPL-3.0 requirements, including preservation of copyright notices and licensing information.
+
+See the LICENSE file for details.
+
+---
+
+## Agam — அகம்
+
+The name Agam originates from Tamil, associated with home, inner space and belonging.
+
+Agam aims to make finding a place to call home simpler, more accessible and less time-consuming.
+
+**Less searching. More finding.**
