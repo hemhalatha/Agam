@@ -4,7 +4,7 @@
 
 Agam is a multi-agent home discovery platform designed to simplify house hunting by reducing manual searches, repetitive enquiries and appointment scheduling efforts. It enables users to discover properties based on their budget, location and personal preferences through a unified conversational interface.
 
-Powered by specialized AI agents, Agam coordinates property discovery, contextual interactions and appointment management across web chat, SMS and voice calls.
+Powered by specialized AI agents, Agam coordinates property discovery, contextual interactions and appointment management through web chat, with optional SMS and voice channels.
 
 ---
 
@@ -63,8 +63,8 @@ Calendar appointments do not independently establish confirmation from an extern
 
 - Responsive web-based chat interface.
 - Real-time bidirectional communication through WebSockets.
-- SMS communication through Twilio.
-- AI-powered voice interactions through Retell AI.
+- Optional SMS communication through Twilio.
+- Optional AI-powered voice interactions through Retell AI.
 - Shared agent execution logic across communication channels.
 
 ### 5. Context-Aware Assistance
@@ -75,15 +75,11 @@ Calendar appointments do not independently establish confirmation from an extern
 - Maintain separate conversation threads.
 - Update search criteria dynamically as user preferences evolve.
 
-### 6. Live Multi-Source Property Discovery — Planned
+### 6. Live Property Discovery
 
-- Search accessible property platforms and authorized data sources dynamically.
-- Retrieve updated listing information from multiple sources.
-- Extract property details into a standardized structured format.
-- Identify duplicate and inconsistent listings.
-- Rank properties according to customer preferences.
-- Provide original listing links and last-checked timestamps.
-- Reduce repetitive searches through intelligent caching.
+- Search the web for candidate listings using the user's request and preferences.
+- Return source excerpts, links, and retrieval timestamps.
+- Clearly tell users that availability and listing details require verification.
 
 ---
 
@@ -98,8 +94,8 @@ flowchart TD
     U[Customer]
 
     U --> W[Web Chat]
-    U --> S[SMS]
-    U --> V[Voice Call]
+    U -. Optional .-> S[SMS]
+    U -. Optional .-> V[Voice Call]
 
     W --> B[FastAPI Backend]
     S --> B
@@ -213,17 +209,16 @@ Responsibilities:
 - Appointment cancellation.
 - Human approval before sensitive operations.
 
-### Live Discovery Agent — Planned
+### Live Discovery Agent
 
-The Live Discovery Agent will retrieve property information from accessible online sources instead of relying exclusively on a static property dataset.
+The initial live discovery implementation searches the web through Tavily. Results are candidate listings for users to verify at their source.
 
 Responsibilities:
 
 - Generate search queries from structured customer requirements.
 - Discover relevant property listings.
-- Execute concurrent searches across supported sources.
-- Retrieve listing URLs and available property information.
-- Handle unavailable sources and incomplete results.
+- Return a bounded set of listing URLs and source excerpts.
+- Handle missing credentials, provider errors and empty results.
 - Record data retrieval timestamps.
 
 ### Listing Validation and Ranking — Planned
@@ -246,7 +241,7 @@ Responsibilities:
 
 ### Step 1 — Customer Interaction
 
-The customer communicates with Agam through web chat, SMS or a voice call.
+The customer communicates with Agam through web chat, or through SMS and voice when those optional channels are configured.
 
 Example:
 
@@ -440,7 +435,7 @@ Listing freshness indicates when information was retrieved, not guaranteed prope
 | Programming Languages | Python, TypeScript |
 | Agent Orchestration | LangGraph |
 | AI Framework | LangChain |
-| Language Model | GPT-4o-mini |
+| Language Model | Groq Cloud (`openai/gpt-oss-120b`) |
 | Backend | FastAPI, Uvicorn |
 | Frontend | React, TypeScript, Vite |
 | UI Styling | Tailwind CSS, Framer Motion |
@@ -449,8 +444,8 @@ Listing freshness indicates when information was retrieved, not guaranteed prope
 | Data Processing | Pandas |
 | Data Validation | Pydantic |
 | Real-Time Communication | WebSockets |
-| Voice Communication | Retell AI |
-| SMS Communication | Twilio |
+| Optional Voice Communication | Retell AI |
+| Optional SMS Communication | Twilio |
 | Calendar Integration | Google Calendar API |
 | Authorization | Google OAuth 2.0 |
 | Agent Observability | LangSmith |
@@ -486,13 +481,11 @@ Agam/
 │   │   ├── server.py
 │   │   └── voice_llm_client.py
 │   ├── data/
-│   │   └── csv_to_sql.py
 │   ├── src/
 │   │   ├── graph.py
 │   │   ├── graph_nodes/
 │   │   │   ├── main_agent.py
 │   │   │   ├── search_criteria_agent.py
-│   │   │   ├── database_query_node.py
 │   │   │   └── appointment_agent.py
 │   │   └── util/
 │   │       ├── appointment_tools.py
@@ -530,20 +523,21 @@ Agam/
 - Python 3.10 or newer.
 - Node.js 18 or newer.
 - npm.
-- OpenAI API credentials.
+- A Groq API key.
+- A Tavily API key for live property search.
 - Google Cloud project with Google Calendar API enabled.
-- Retell AI credentials for voice integration.
-- Twilio credentials for SMS integration.
 - ngrok or an equivalent HTTPS tunnel for local webhook testing.
+
+SMS and voice calling are optional. Configure their provider credentials only if you want to use those channels.
 
 ### 1. Clone the Repository
 
 Clone your Agam repository and navigate into its root directory.
 
-For the original upstream implementation:
+Clone your repository:
 
 ```bash
-git clone https://github.com/saminkhan1/real-estate-ai-agent.git Agam
+git clone <repository-url> Agam
 cd Agam
 ```
 
@@ -579,73 +573,93 @@ Install dependencies:
 pip install -r requirements.txt
 ```
 
-Install additional dependencies used by the dataset ingestion and CLI scripts but omitted from the original dependency manifest:
-
-```bash
-pip install pandas sqlalchemy ipython
-```
-
 ### 3. Environment Configuration
 
 Create a `.env` file inside the backend directory.
 
 ```env
-OPENAI_API_KEY=your_openai_api_key
+GROQ_API_KEY=your_groq_api_key
+GROQ_MODEL=openai/gpt-oss-120b
+GROQ_TIMEOUT_SECONDS=30
+# Optional Gemini failover (requires its own active API key/quota)
+GEMINI_API_KEY=your_gemini_api_key
+GEMINI_MODEL=gemini-3.8-flash
+GEMINI_TIMEOUT_SECONDS=30
+LLM_FALLBACK_ENABLED=true
+LLM_FALLBACK_COOLDOWN_SECONDS=300
+TAVILY_API_KEY=your_tavily_api_key
 
 LANGCHAIN_API_KEY=your_langsmith_api_key
 LANGCHAIN_TRACING_V2=true
 LANGCHAIN_PROJECT=Agam
 
+```
+
+Gemini is an optional fallback for Groq rate limits, spend-limit exhaustion, and transient provider/network failures. If `GEMINI_API_KEY` is unset or `LLM_FALLBACK_ENABLED=false`, the app uses Groq only. Gemini needs its own working API access and quota; authentication errors and invalid requests are surfaced without switching providers.
+
+Configure Google OAuth credentials separately according to the calendar authentication implementation.
+
+#### Browser account sign-in
+
+Agam uses Firebase Authentication for browser accounts. In the Firebase Console, create a web app, enable **Email/Password** and **Google** under Authentication sign-in providers, and add the frontend host to the authorized domains. Copy `frontend/.env.example` to `frontend/.env.local` and fill in the web app's Firebase configuration. These `VITE_` values are public client configuration; never put a service-account key in the frontend.
+
+The backend verifies each browser chat's Firebase ID token with Firebase Admin. Configure Application Default Credentials for the same Firebase project and set:
+
+```env
+FIREBASE_PROJECT_ID=your-project-id
+AGAM_ALLOWED_ORIGINS=http://localhost:5173
+```
+
+For local development, `GOOGLE_APPLICATION_CREDENTIALS` may point to a Firebase service-account JSON file stored outside version control. In production, prefer the platform's workload identity or application default credentials. Set `AGAM_ALLOWED_ORIGINS` to a comma-separated list of exact frontend origins for deployment. The backend defaults to the two local Vite origins when it is unset.
+
+The following variables are reserved for future integrations:
+
+```env
+FIRECRAWL_API_KEY=your_firecrawl_api_key
+REDIS_URL=redis://localhost:6379/0
+```
+
+#### PostgreSQL wishlist storage
+
+The wishlist API stores saved listings in PostgreSQL. The chat can still run before a database is configured; wishlist requests return `503` until storage is available. After creating a local or managed PostgreSQL database, set `DATABASE_URL` in the backend environment. The app accepts `postgresql://` and `postgresql+psycopg://` URLs.
+
+Run the versioned schema migration from the `backend` directory after setting `DATABASE_URL`:
+
+```powershell
+python -m alembic upgrade head
+```
+
+Keep the database URL out of source control. For cloud deployment, configure it through the hosting platform's secret settings and run migrations as a deployment step.
+
+Never commit API keys, OAuth tokens or other sensitive credentials to version control.
+
+### Optional SMS and Voice Setup
+
+To install the communication provider SDKs, run:
+
+```bash
+pip install -r requirements-communications.txt
+```
+
+Configure only the channel you want to enable:
+
+```env
+# Optional voice calling through Retell
 RETELL_API_KEY=your_retell_api_key
 
+# Optional SMS through Twilio
 TWILIO_ACCOUNT_SID=your_twilio_account_sid
 TWILIO_AUTH_TOKEN=your_twilio_auth_token
 ```
 
-Configure Google OAuth credentials separately according to the calendar authentication implementation.
+The SMS endpoint requires both Twilio credentials. Voice webhook and WebSocket endpoints require `RETELL_API_KEY`. Without the relevant configuration, those endpoints report that the channel is unavailable while web chat remains available.
 
-The following variables are proposed for future integrations and are not required by the existing property retrieval workflow:
-
-```env
-TAVILY_API_KEY=your_tavily_api_key
-FIRECRAWL_API_KEY=your_firecrawl_api_key
-
-DATABASE_URL=postgresql://user:password@localhost:5432/agam
-REDIS_URL=redis://localhost:6379/0
-```
-
-Never commit API keys, OAuth tokens or other sensitive credentials to version control.
-
-### 4. Property Database Setup
-
-The current implementation uses the USA Real Estate Dataset available on Kaggle.
-
-Dataset:
-
-https://www.kaggle.com/datasets/ahmedshahriarsakib/usa-real-estate-dataset
-
-Download the dataset and place the CSV file at:
-
-```text
-backend/data/realtor-data.csv
-```
-
-Generate the SQLite database:
-
-```bash
-python data/csv_to_sql.py
-```
-
-The generated database is used by the property retrieval node.
-
-For Indian housing discovery, replace the dataset with appropriately licensed Indian property records and extend the database schema to support locality, rental classification, INR pricing and monthly rent.
-
-### 5. Start the Backend
+### 4. Start the Backend
 
 From the backend directory:
 
 ```bash
-uvicorn app-retell.server:app --reload
+python -m uvicorn app-retell.server:app --reload --reload-dir app-retell --reload-dir src
 ```
 
 The backend will typically be available at:
@@ -654,7 +668,7 @@ The backend will typically be available at:
 http://127.0.0.1:8000
 ```
 
-### 6. Start the Frontend
+### 5. Start the Frontend
 
 Open a separate terminal and navigate to the frontend directory:
 
@@ -670,7 +684,9 @@ The frontend development server will typically be available at:
 http://localhost:5173
 ```
 
-### 7. Run the CLI
+For a deployed frontend, set `VITE_BACKEND_WS_URL` to the backend's secure `wss://` URL before building.
+
+### 6. Run the CLI
 
 The application also supports terminal-based interaction.
 
@@ -682,13 +698,13 @@ python main.py
 
 Choose between predefined queries and interactive customer requests.
 
-### 8. Configure External Integrations
+### 7. Configure External Integrations
 
 Configure the following services as required:
 
 - Google Calendar OAuth credentials and calendar permissions.
-- Twilio SMS webhooks.
-- Retell AI custom LLM WebSocket endpoint.
+- Optional Twilio SMS webhooks.
+- Optional Retell AI custom LLM WebSocket endpoint.
 - Public HTTPS endpoint for receiving external webhooks.
 
 The existing frontend WebSocket URL is hardcoded to localhost and should be updated when deploying the backend remotely.
@@ -701,9 +717,9 @@ The existing frontend WebSocket URL is hardcoded to localhost and should be upda
 |---|---|---|
 | `/` | HTTP GET | Backend root endpoint |
 | `/ws/{website_id}/{thread_id}` | WebSocket | Real-time website chat |
-| `/sms` | HTTP POST | Incoming Twilio SMS messages |
-| `/retell-webhook` | HTTP POST | Retell AI webhook events |
-| `/retell-llm-websocket/{call_id}` | WebSocket | Voice agent communication |
+| `/sms` | HTTP POST | Incoming Twilio SMS messages; disabled without Twilio credentials |
+| `/retell-webhook` | HTTP POST | Retell AI webhook events; disabled without a Retell key |
+| `/retell-llm-websocket/{call_id}` | WebSocket | Voice agent communication; disabled without a Retell key |
 
 ---
 
@@ -863,7 +879,7 @@ No numerical performance improvements are claimed until these metrics have been 
 - [ ] Indian housing data schema
 - [ ] Rental and purchase classification
 - [ ] INR and monthly pricing support
-- [ ] Tavily search integration
+- [x] Tavily web search integration
 - [ ] Authorized property source connectors
 - [ ] Parallel multi-source discovery
 - [ ] Structured listing extraction
@@ -896,12 +912,12 @@ No numerical performance improvements are claimed until these metrics have been 
 
 ## Current Limitations
 
-- The existing property search relies on a static US property dataset.
-- The current database query returns a maximum of two matching listings.
-- The current ingestion schema does not include amenities or property area.
+- Search results are web candidates and can be stale, duplicated or incomplete.
+- Agam does not independently verify listing availability, price accuracy or eligibility.
 - Conversation checkpoints are stored in memory and do not survive server restarts.
 - Outbound appointment confirmation SMS functionality is currently a placeholder.
-- Live property discovery and cross-platform ranking are planned enhancements.
+- Property search returns web-search candidates and does not independently verify availability or listing accuracy.
+- Listing ranking, deduplication, and direct integrations with property platforms remain planned enhancements.
 - Calendar scheduling does not guarantee confirmation from property representatives.
 - External service availability depends on valid credentials, configuration and provider access.
 - Automated external data retrieval must comply with applicable source permissions and licensing requirements.

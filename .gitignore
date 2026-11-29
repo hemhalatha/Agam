@@ -1,4 +1,6 @@
 .env
+.env.local
+.env.*.local
 /backend/venv
 /backend/token.json
 /backend/credentials.json
