@@ -601,16 +601,24 @@ Configure Google OAuth credentials separately according to the calendar authenti
 
 #### Browser account sign-in
 
-Agam uses Firebase Authentication for browser accounts. In the Firebase Console, create a web app, enable **Email/Password** and **Google** under Authentication sign-in providers, and add the frontend host to the authorized domains. Copy `frontend/.env.example` to `frontend/.env.local` and fill in the web app's Firebase configuration. These `VITE_` values are public client configuration; never put a service-account key in the frontend.
+Complete these steps before using browser sign-in or chat:
 
-The backend verifies each browser chat's Firebase ID token with Firebase Admin. Configure Application Default Credentials for the same Firebase project and set:
+1. In the Firebase Console, create or select a project. Under **Authentication → Sign-in method**, enable **Email/Password** and **Google**. Under **Authentication → Settings → Authorized domains**, add `localhost` for local development and the hostname of each deployed frontend.
+2. Under **Project settings → General → Your apps**, register a web app and copy its Firebase web configuration. From the repository root, copy `frontend/.env.example` to `frontend/.env.local`, then fill in the values:
 
-```env
-FIREBASE_PROJECT_ID=your-project-id
-AGAM_ALLOWED_ORIGINS=http://localhost:5173
-```
+   ```powershell
+   Copy-Item frontend/.env.example frontend/.env.local
+   ```
 
-For local development, `GOOGLE_APPLICATION_CREDENTIALS` may point to a Firebase service-account JSON file stored outside version control. In production, prefer the platform's workload identity or application default credentials. Set `AGAM_ALLOWED_ORIGINS` to a comma-separated list of exact frontend origins for deployment. The backend defaults to the two local Vite origins when it is unset.
+   Map the web app's `apiKey`, `authDomain`, `projectId`, and `appId` to `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, and `VITE_FIREBASE_APP_ID`. These are browser configuration values, not service-account credentials. Restrict the web API key to the APIs the app uses; never put a service-account key in the frontend.
+3. In `backend/.env`, set the same Firebase project ID and the exact frontend origin:
+
+   ```env
+   FIREBASE_PROJECT_ID=your-project-id
+   AGAM_ALLOWED_ORIGINS=http://localhost:5173
+   ```
+
+The backend uses Firebase Admin Application Default Credentials to verify ID tokens. For local development, either sign in with Google Cloud ADC (`gcloud auth application-default login`) using an account with access to the Firebase project, or set `GOOGLE_APPLICATION_CREDENTIALS` in `backend/.env` to the absolute path of a Firebase service-account JSON file. Keep that file outside the repository and never commit it. Restart the frontend after editing `.env.local` and restart the backend after editing `backend/.env`. In production, use the hosting platform's workload identity or managed credentials instead of a downloaded key. Set `AGAM_ALLOWED_ORIGINS` to a comma-separated list of exact frontend origins for deployment; when unset, the backend permits only the two local Vite origins.
 
 The following variables are reserved for future integrations:
 
@@ -621,15 +629,38 @@ REDIS_URL=redis://localhost:6379/0
 
 #### PostgreSQL wishlist storage
 
-The wishlist API stores saved listings in PostgreSQL. The chat can still run before a database is configured; wishlist requests return `503` until storage is available. After creating a local or managed PostgreSQL database, set `DATABASE_URL` in the backend environment. The app accepts `postgresql://` and `postgresql+psycopg://` URLs.
+The wishlist API requires a running PostgreSQL server and a database created for Agam. For a local setup:
 
-Run the versioned schema migration from the `backend` directory after setting `DATABASE_URL`:
+1. Install PostgreSQL and make sure its service is running.
+2. Open PowerShell and connect as the PostgreSQL administrator (the default local administrator is often `postgres`):
 
-```powershell
-python -m alembic upgrade head
-```
+   ```powershell
+   psql -U postgres -h localhost -d postgres
+   ```
 
-Keep the database URL out of source control. For cloud deployment, configure it through the hosting platform's secret settings and run migrations as a deployment step.
+3. At the `psql` prompt, create a dedicated login and database. Replace the example password with a unique local password:
+
+   ```sql
+   CREATE USER agam_app WITH PASSWORD 'replace-with-a-local-password';
+   CREATE DATABASE agam OWNER agam_app;
+   ```
+
+   Exit `psql` with `\q`.
+4. Add the database URL to `backend/.env` (create this file if it does not exist):
+
+   ```env
+   DATABASE_URL=postgresql+psycopg://agam_app:replace-with-a-local-password@localhost:5432/agam
+   ```
+
+   If the password contains URL-reserved characters such as `@`, `:`, `/`, or `#`, percent-encode them in the URL. Keep the real database password and URL out of source control; `.env` files are ignored by Git.
+5. From the `backend` directory, install the backend dependencies and apply the schema migration:
+
+   ```powershell
+   python -m pip install -r requirements.txt
+   python -m alembic upgrade head
+   ```
+
+Confirm the migration with `python -m alembic current`. Start the backend and frontend as described below; signing in then lets users save and remove listing cards from their wishlist. Without `DATABASE_URL` and a reachable database, the rest of the chat remains available, but wishlist API requests return `503`. For cloud deployment, put the URL in the hosting platform's secret settings and run migrations as a deployment step.
 
 Never commit API keys, OAuth tokens or other sensitive credentials to version control.
 
