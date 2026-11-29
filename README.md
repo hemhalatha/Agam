@@ -618,7 +618,21 @@ Complete these steps before using browser sign-in or chat:
    AGAM_ALLOWED_ORIGINS=http://localhost:5173
    ```
 
-The backend uses Firebase Admin Application Default Credentials to verify ID tokens. For local development, either sign in with Google Cloud ADC (`gcloud auth application-default login`) using an account with access to the Firebase project, or set `GOOGLE_APPLICATION_CREDENTIALS` in `backend/.env` to the absolute path of a Firebase service-account JSON file. Keep that file outside the repository and never commit it. Restart the frontend after editing `.env.local` and restart the backend after editing `backend/.env`. In production, use the hosting platform's workload identity or managed credentials instead of a downloaded key. Set `AGAM_ALLOWED_ORIGINS` to a comma-separated list of exact frontend origins for deployment; when unset, the backend permits only the two local Vite origins.
+The backend uses Firebase Admin Application Default Credentials to verify ID tokens. For local Windows development, use a Firebase Admin service-account key:
+
+1. In the Firebase Console, open **Project settings → Service accounts** and generate a private key for the Firebase Admin SDK service account.
+2. Store the downloaded JSON file outside the repository, in a location only your Windows account can access. Do not put it in `frontend/`, `backend/`, or any folder that will be committed or uploaded.
+3. Add its absolute path to `backend/.env`, using forward slashes in the Windows path. Keep `FIREBASE_PROJECT_ID` set to the same project ID used by the frontend:
+
+   ```env
+   FIREBASE_PROJECT_ID=your-project-id
+   GOOGLE_APPLICATION_CREDENTIALS="C:/Users/YourName/.config/agam/firebase-admin.json"
+   AGAM_ALLOWED_ORIGINS=http://localhost:5173
+   ```
+
+Restart the backend after changing `backend/.env`. Never send or commit the JSON key; if it is exposed, revoke it in Google Cloud and generate a replacement. In production, use the hosting platform's workload identity or managed credentials instead of a downloaded key. Set `AGAM_ALLOWED_ORIGINS` to a comma-separated list of exact frontend origins for deployment; when unset, the backend permits only the two local Vite origins.
+
+Google Cloud user credentials from a plain `gcloud auth application-default login` are not sufficient for Firebase Authentication. Firebase's local ADC workflow requires a separately configured Desktop OAuth client ID; the service-account setup above avoids that extra step.
 
 The following variables are reserved for future integrations:
 
