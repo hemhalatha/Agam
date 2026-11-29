@@ -74,7 +74,14 @@ export async function saveWishlistItem(
   const response = await request<{ data: SavedProperty }>(
     '/api/v1/wishlist/items',
     token,
-    { method: 'POST', body: JSON.stringify(property) },
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        title: property.title,
+        url: property.url,
+        summary: property.summary,
+      }),
+    },
   )
   return response.data
 }
