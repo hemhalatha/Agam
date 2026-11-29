@@ -4,6 +4,8 @@
 /backend/venv
 /backend/token.json
 /backend/credentials.json
+# Firebase Admin service-account private keys
+*firebase-adminsdk*.json
 /backend/src/__pycache__
 *__pycache__
 
