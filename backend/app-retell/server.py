@@ -1,4 +1,5 @@
 import asyncio
+import uuid
 from email import generator
 import logging
 import json
@@ -11,11 +12,9 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, Request, WebSocket, Depends, Response, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.concurrency import run_in_threadpool
 from langchain_core.messages import HumanMessage, ToolMessage
-from twilio.twiml.messaging_response import MessagingResponse
-from twilio.twiml.voice_response import VoiceResponse
 from concurrent.futures import TimeoutError as ConnectionTimeoutError
-from retell import Retell
 from .custom_types import (
     ConfigResponse,
     ResponseRequiredRequest,
@@ -23,6 +22,13 @@ from .custom_types import (
 from .voice_llm_client import VoiceLlmClient
 
 from src.graph import create_graph
+from src.api.wishlist import router as wishlist_router
+from src.util.channel_config import calling_enabled, messaging_enabled
+from src.util.firebase_auth import (
+    FirebaseAuthConfigurationError,
+    InvalidFirebaseToken,
+    verify_firebase_id_token,
+)
 from .adapters import RetellSocketAdapter, WebChatSocketAdapter, SMSAdapter
 from .message_handler import (
     convert_transcript_to_message,
@@ -39,8 +45,7 @@ logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO)
 
 app = FastAPI()
-load_dotenv()
-retell = Retell(api_key=os.getenv("RETELL_API_KEY", ""))
+app.include_router(wishlist_router)
 
 # CORS middleware setup
 app.add_middleware(
@@ -82,12 +87,68 @@ async def websocket_endpoint(
     thread_id: str,
     graph: Graph = Depends(get_graph),
 ):
+    origin = websocket.headers.get("origin")
+    configured_origins = os.getenv("AGAM_ALLOWED_ORIGINS", "").strip()
+    allowed_origins = (
+        {item.strip() for item in configured_origins.split(",") if item.strip()}
+        if configured_origins
+        else {"http://localhost:5173", "http://127.0.0.1:5173"}
+    )
+    if not origin or origin not in allowed_origins:
+        await websocket.close(code=4403, reason="Origin not allowed")
+        return
+
+    if website_id != "agam":
+        await websocket.close(code=4403, reason="Unknown site")
+        return
+
+    try:
+        normalized_thread_id = str(uuid.UUID(thread_id))
+    except (ValueError, AttributeError):
+        await websocket.close(code=4400, reason="Invalid thread")
+        return
+
     await websocket.accept()
+
+    try:
+        auth_message = await asyncio.wait_for(websocket.receive_json(), timeout=10)
+    except WebSocketDisconnect:
+        return
+    except (asyncio.TimeoutError, ValueError):
+        await websocket.close(code=4401, reason="Authentication required")
+        return
+
+    if (
+        not isinstance(auth_message, dict)
+        or auth_message.get("type") != "auth"
+        or not isinstance(auth_message.get("idToken"), str)
+    ):
+        await websocket.close(code=4401, reason="Authentication required")
+        return
+
+    try:
+        decoded_token = await run_in_threadpool(
+            verify_firebase_id_token, auth_message["idToken"]
+        )
+    except InvalidFirebaseToken:
+        await websocket.close(code=4401, reason="Invalid session")
+        return
+    except FirebaseAuthConfigurationError:
+        logger.error("Firebase authentication is not configured on the server.")
+        await websocket.close(code=1011, reason="Authentication unavailable")
+        return
+    except Exception:
+        logger.error("Firebase token verification could not be completed.")
+        await websocket.close(code=1011, reason="Authentication unavailable")
+        return
+
+    user_id = decoded_token["uid"]
+    await websocket.send_json({"type": "authenticated"})
 
     config = {
         "configurable": {
-            "user_id": website_id,
-            "thread_id": thread_id,
+            "user_id": user_id,
+            "thread_id": f"{user_id}:{normalized_thread_id}",
         }
     }
 
@@ -96,7 +157,6 @@ async def websocket_endpoint(
         # while True:
         async for data in websocket.iter_json():
             try:
-                print(f"Received data: {data}")
                 await process_message(adapter, adapter, graph, config, data)
             except Exception as e:
                 logger.error(f"Error during WebSocket message processing: {str(e)}")
@@ -106,7 +166,7 @@ async def websocket_endpoint(
                 break
 
     except WebSocketDisconnect:
-        logger.info(f"WebSocket disconnected for thread {thread_id}")
+        logger.info("Web chat session disconnected.")
     except Exception as e:
         logger.error(f"Unexpected error in WebSocket connection: {str(e)}")
 
@@ -114,6 +174,20 @@ async def websocket_endpoint(
 # SMS endpoint for Twilio
 @app.post("/sms")
 async def handle_sms(request: Request, graph: Graph = Depends(get_graph)):
+    if not messaging_enabled():
+        return JSONResponse(
+            status_code=503,
+            content={"message": "SMS messaging is not configured."},
+        )
+
+    try:
+        from twilio.twiml.messaging_response import MessagingResponse
+    except ImportError:
+        return JSONResponse(
+            status_code=503,
+            content={"message": "The Twilio messaging package is not installed."},
+        )
+
     try:
         form_data = await request.form()
         user_message = form_data.get("Body", "").strip()
@@ -154,6 +228,20 @@ async def handle_sms(request: Request, graph: Graph = Depends(get_graph)):
 # Including call_started, call_ended, call_analyzed
 @app.post("/retell-webhook")
 async def handle_webhook(request: Request):
+    if not calling_enabled():
+        return JSONResponse(
+            status_code=503,
+            content={"message": "Voice calling is not configured."},
+        )
+
+    try:
+        from retell import Retell
+    except ImportError:
+        return JSONResponse(
+            status_code=503,
+            content={"message": "The Retell calling package is not installed."},
+        )
+
     try:
         post_data = await request.json()
 
@@ -165,9 +253,9 @@ async def handle_webhook(request: Request):
                 status_code=401, content={"message": "Missing signature header"}
             )
 
-        valid_signature = retell.verify(
+        valid_signature = Retell(api_key=os.environ["RETELL_API_KEY"]).verify(
             json.dumps(post_data, separators=(",", ":"), ensure_ascii=False),
-            api_key=str(os.environ["RETELL_API_KEY"]),
+            api_key=os.environ["RETELL_API_KEY"],
             signature=signature,
         )
 
@@ -212,6 +300,12 @@ async def handle_webhook(request: Request):
 async def websocket_handler(
     websocket: WebSocket, call_id: str, graph: Graph = Depends(get_graph)
 ):
+    if not calling_enabled():
+        await websocket.close(
+            code=1008, reason="Voice calling is not configured."
+        )
+        return
+
     try:
         await websocket.accept()
         llm_client = VoiceLlmClient()
@@ -278,7 +372,7 @@ async def websocket_handler(
                         }
 
                         adapter = RetellSocketAdapter(websocket)
-                        # convert transcript to openai messages
+                        # Extract the latest user message from the transcript.
                         message = llm_client.convert_transcript_to_message(
                             request.transcript
                         )

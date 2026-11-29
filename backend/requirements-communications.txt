@@ -1,0 +1,2 @@
+retell-sdk==3.11.0
+twilio==8.12.0
