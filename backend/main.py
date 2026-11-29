@@ -53,8 +53,6 @@ def process_single_question(graph, question, config):
 
 def main():
     load_dotenv()
-    openai_api_key = os.getenv("OPENAI_API_KEY")
-    tavily_api_key = os.getenv("TAVILY_API_KEY")
     langchain_api_key = os.getenv("LANGCHAIN_API_KEY")
     os.environ["LANGCHAIN_TRACING_V2"] = "true"
     os.environ["LANGCHAIN_PROJECT"] = "Real Estate Assistant Project"

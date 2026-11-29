@@ -8,27 +8,48 @@ from src.graph_nodes.main_agent import main_agent_runnable, route_main_agent
 from src.graph_nodes.appointment_agent import appointment_agent_runnable, route_appointment_tools
 from src.util.create_node import Assistant, back_to_main, create_tool_node
 from src.util.appointment_tools import sensitive_tools, safe_tools
+from src.util.timing import timed_node
 
 
 def create_graph() -> CompiledGraph:
     builder = StateGraph(State)
 
     # main agent
-    builder.add_node("main_agent", Assistant(main_agent_runnable))
-    builder.add_node("leave_specialized_agent", back_to_main)
+    builder.add_node(
+        "main_agent",
+        timed_node("main_agent", Assistant(main_agent_runnable, step_name="main_agent")),
+    )
+    builder.add_node(
+        "leave_specialized_agent",
+        timed_node("leave_specialized_agent", back_to_main, accepts_config=False),
+    )
 
     builder.set_entry_point("main_agent")
     builder.add_conditional_edges("main_agent", route_main_agent)
     builder.add_edge("leave_specialized_agent", "main_agent")
 
     # search agent
-    builder.add_node("search_criteria_agent", search_criteria_agent)
+    builder.add_node(
+        "search_criteria_agent", timed_node("search_criteria_agent", search_criteria_agent)
+    )
     builder.add_edge("search_criteria_agent", END)
 
     # appointment agent
-    builder.add_node("appointment_agent", Assistant(appointment_agent_runnable, True))
-    builder.add_node("safe_appointment_tools", create_tool_node(safe_tools))
-    builder.add_node("sensitive_appointment_tools", create_tool_node(sensitive_tools))
+    builder.add_node(
+        "appointment_agent",
+        timed_node(
+            "appointment_agent",
+            Assistant(appointment_agent_runnable, True, step_name="appointment_agent"),
+        ),
+    )
+    builder.add_node(
+        "safe_appointment_tools",
+        timed_node("safe_appointment_tools", create_tool_node(safe_tools)),
+    )
+    builder.add_node(
+        "sensitive_appointment_tools",
+        timed_node("sensitive_appointment_tools", create_tool_node(sensitive_tools)),
+    )
 
     builder.add_conditional_edges("appointment_agent", route_appointment_tools)
     builder.add_edge("safe_appointment_tools", "appointment_agent")

@@ -1,6 +1,5 @@
 from datetime import datetime
 from dotenv import load_dotenv
-from langchain_openai import ChatOpenAI
 from langchain_core.prompts import ChatPromptTemplate
 from langgraph.prebuilt import tools_condition
 from typing import Literal
@@ -8,11 +7,17 @@ from typing import Literal
 from src.util.state import State
 from src.util.appointment_tools import safe_tools, sensitive_tools, sensitive_tool_names
 from src.util.general_tools import CompleteOrEscalate
+from src.util.llm import (
+    create_chat_model,
+    create_fallback_chat_model,
+    with_provider_fallback,
+)
 
 
 load_dotenv()
 
-llm = ChatOpenAI(model="gpt-4o-mini")
+llm = create_chat_model()
+fallback_llm = create_fallback_chat_model()
 
 appointment_agent_prompt = ChatPromptTemplate.from_messages(
     [
@@ -31,9 +36,15 @@ appointment_agent_prompt = ChatPromptTemplate.from_messages(
 ).partial(time=datetime.now())
 
 
-appointment_agent_runnable = appointment_agent_prompt | llm.bind_tools(
-    safe_tools + sensitive_tools + [CompleteOrEscalate]
+appointment_tools = safe_tools + sensitive_tools + [CompleteOrEscalate]
+appointment_agent_model = with_provider_fallback(
+    llm.bind_tools(appointment_tools, parallel_tool_calls=False),
+    fallback_llm.bind_tools(appointment_tools, parallel_tool_calls=False)
+    if fallback_llm
+    else None,
+    "appointment_agent",
 )
+appointment_agent_runnable = appointment_agent_prompt | appointment_agent_model
 
 
 

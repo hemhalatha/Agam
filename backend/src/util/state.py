@@ -1,5 +1,5 @@
 from typing import Annotated, Optional, Callable, Dict, Any
-from typing_extensions import TypedDict
+from typing_extensions import NotRequired, TypedDict
 from langgraph.graph.message import AnyMessage, add_messages
 from langchain_core.messages import ToolMessage
 
@@ -48,4 +48,5 @@ def update_search_criteria(
 class State(TypedDict):
     search_criteria: Annotated[SearchCriteria, update_search_criteria]
     messages: Annotated[list[AnyMessage], add_messages]
+    property_results: NotRequired[list[Dict[str, Any]]]
 

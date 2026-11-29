@@ -8,19 +8,12 @@ from googleapiclient.discovery import build
 from google.auth.transport.requests import Request
 from google_auth_oauthlib.flow import InstalledAppFlow
 from langchain_core.tools import tool
-from twilio.rest import Client
 
 from src.util.calendar_config import get_calendar_id
 from src.util.state import State
 
 # from src.util.g_cal_functions import get_calendar_service
 
-# account_sid = os.environ["TWILIO_ACCOUNT_SID"]
-# auth_token = os.environ["TWILIO_AUTH_TOKEN"]
-# # phone_number_from = os.environ["PHONE_NUMBER_FROM"]
-# # phone_number_to = os.environ["PHONE_NUMBER_TO"]
-
-# twilio_client = Client(account_sid, auth_token)
 logger = logging.getLogger(__name__)
 
 SCOPES = ["https://www.googleapis.com/auth/calendar"]
