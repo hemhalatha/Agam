@@ -1,181 +1,344 @@
-'use client'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
+import ReactMarkdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
+import { ArrowLeft, MessageCircle, Send, X } from 'lucide-react'
+import { v4 as uuidv4 } from 'uuid'
+import PropertyCard from './property-card'
+import {
+  canonicalizeListingUrl,
+  type PropertyListing,
+  type SavedProperty,
+} from '../lib/wishlist-api'
 
-import React, { useState, useRef, useEffect } from 'react'
-import { motion, AnimatePresence } from 'framer-motion'
-import { MessageCircle, X, Minimize2, Send } from 'lucide-react'
-import { v4 as uuidv4 } from 'uuid';
+type ChatMessage = {
+  id: number
+  text: string
+  sender: 'user' | 'bot'
+  properties?: PropertyListing[]
+}
 
-export default function ChatbotWidget({ websiteId }) {
-  const [isOpen, setIsOpen] = useState(false)
-  const [messages, setMessages] = useState([])
+type ChatbotWidgetProps = {
+  websiteId: string
+  userId: string
+  getIdToken: (forceRefresh?: boolean) => Promise<string>
+  isOpen: boolean
+  starterMessage: string | null
+  onOpenChange: (isOpen: boolean) => void
+  wishlistItems: SavedProperty[]
+  onSaveProperty: (property: PropertyListing) => Promise<void>
+  onRemoveProperty: (property: SavedProperty) => Promise<void>
+}
+
+type ServerMessage = {
+  type: 'authenticated' | 'bot_response' | 'tool_call' | 'error'
+  content?: string
+  properties?: PropertyListing[]
+}
+
+const websocketBaseUrl = import.meta.env.VITE_BACKEND_WS_URL ?? 'ws://127.0.0.1:8000'
+
+export default function ChatbotWidget({
+  websiteId,
+  userId,
+  getIdToken,
+  isOpen,
+  starterMessage,
+  onOpenChange,
+  wishlistItems,
+  onSaveProperty,
+  onRemoveProperty,
+}: ChatbotWidgetProps) {
+  const reduceMotion = useReducedMotion()
+  const [messages, setMessages] = useState<ChatMessage[]>([])
   const [inputMessage, setInputMessage] = useState('')
   const [isTyping, setIsTyping] = useState(false)
-  const messagesEndRef = useRef(null)
-  const [socket, setSocket] = useState(null)
-  const [threadId, setThreadId] = useState(null)
-
-  const toggleChat = () => setIsOpen(!isOpen)
-
-  useEffect(() => {
-    // Initialize threadId from localStorage or generate a new one
-    const storedThreadId = localStorage.getItem('threadId')
-    if (storedThreadId) {
-      setThreadId(storedThreadId)
-    } else {
-      const newThreadId = generateThreadId()
-      setThreadId(newThreadId)
-      localStorage.setItem('threadId', newThreadId)
-    }
-  }, [])
+  const [threadId, setThreadId] = useState<string | null>(null)
+  const socketRef = useRef<WebSocket | null>(null)
+  const messagesEndRef = useRef<HTMLDivElement | null>(null)
+  const inputRef = useRef<HTMLTextAreaElement | null>(null)
 
   useEffect(() => {
-    if (isOpen && threadId) {
-      connectWebSocket()
+    setMessages([])
+    const storageKey = `agam.threadId.${userId}`
+    let storedThreadId: string | null = null
+    try {
+      storedThreadId = localStorage.getItem(storageKey)
+    } catch {
+      // The chat can still use a per-mount thread when browser storage is unavailable.
     }
+    const nextThreadId = storedThreadId || uuidv4()
+    if (!storedThreadId) {
+      try {
+        localStorage.setItem(storageKey, nextThreadId)
+      } catch {
+        // Thread IDs are also scoped to the verified user on the backend.
+      }
+    }
+    setThreadId(nextThreadId)
+  }, [userId])
+
+  useEffect(() => {
+    if (!isOpen) return
+
+    const previousOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    inputRef.current?.focus()
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onOpenChange(false)
+    }
+    window.addEventListener('keydown', closeOnEscape)
 
     return () => {
-      if (socket) {
-        socket.close()
-      }
+      document.body.style.overflow = previousOverflow
+      window.removeEventListener('keydown', closeOnEscape)
     }
-  }, [isOpen, threadId])
-
-  const connectWebSocket = () => {
-    const newSocket = new WebSocket(`ws://127.0.0.1:8000/ws/${websiteId}/${threadId}`)
-
-    newSocket.onopen = () => {
-      console.log("WebSocket connection established")
-    }
-
-    newSocket.onmessage = (event) => {
-      console.log("Message from server: ", event.data)
-      const data = JSON.parse(event.data)
-      if (data.type === 'bot_response') {
-        setMessages(prev => [...prev, { id: prev.length + 1, text: data.content, sender: 'bot' }])
-        setIsTyping(false)
-      } else if (data.type === 'tool_call') {
-        // Handle tool call
-        const userApproval = confirm(`Approve this action?\n${data.content}`)
-        newSocket.send(JSON.stringify({
-          approval: userApproval ? 'yes' : 'no'
-        }))
-      } else if (data.type === 'error') {
-        console.error("Error from server:", data.content)
-        setMessages(prev => [...prev, { id: prev.length + 1, text: `Error: ${data.content}`, sender: 'bot' }])
-      }
-    }
-
-    newSocket.onclose = (event) => {
-      console.log('WebSocket disconnected', event.code, event.reason)
-      if (event.code === 4001) {
-        console.error("Invalid website ID")
-      } else if (event.code === 4002) {
-        console.error("Unauthorized origin")
-      } else if (event.code !== 1000) {
-        setTimeout(() => {
-          console.log('Attempting to reconnect...')
-          connectWebSocket()
-        }, 3000)
-      }
-    }
-
-    newSocket.onerror = (error) => {
-      console.error("WebSocket Error: ", error)
-    }
-
-    setSocket(newSocket)
-  }
-
-  const generateThreadId = () => {
-    return uuidv4();
-  }
-
-  const handleSendMessage = (e) => {
-    e.preventDefault()
-    if (inputMessage.trim() === '' || !socket) return
-
-    const newMessage = { id: messages.length + 1, text: inputMessage, sender: 'user' }
-    setMessages([...messages, newMessage])
-    setInputMessage('')
-    setIsTyping(true)
-
-    socket.send(JSON.stringify({
-      content: inputMessage
-    }))
-  }
+  }, [isOpen, onOpenChange])
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" })
-  }, [messages])
+    if (isOpen && starterMessage) setInputMessage(starterMessage)
+  }, [isOpen, starterMessage])
 
+  useEffect(() => {
+    if (!isOpen || !threadId) return
+
+    let shouldReconnect = true
+    let reconnectTimer: number | undefined
+
+    const connect = () => {
+      const socket = new WebSocket(
+        `${websocketBaseUrl}/ws/${encodeURIComponent(websiteId)}/${encodeURIComponent(threadId)}`,
+      )
+      socketRef.current = socket
+
+      socket.onopen = async () => {
+        try {
+          const idToken = await getIdToken(true)
+          if (socket.readyState === WebSocket.OPEN) {
+            socket.send(JSON.stringify({ type: 'auth', idToken }))
+          }
+        } catch {
+          setMessages((previous) => [
+            ...previous,
+            { id: Date.now(), text: 'Your sign-in session could not be verified. Please sign in again.', sender: 'bot' },
+          ])
+          socket.close(4401, 'Authentication failed')
+        }
+      }
+      socket.onmessage = (event: MessageEvent<string>) => {
+        let data: ServerMessage
+        try {
+          data = JSON.parse(event.data) as ServerMessage
+        } catch {
+          setMessages((previous) => [
+            ...previous,
+            { id: Date.now(), text: 'Agam sent an unreadable response. Please try again.', sender: 'bot' },
+          ])
+          return
+        }
+
+        if (data.type === 'authenticated') {
+          setIsTyping(false)
+        } else if (data.type === 'bot_response' || data.type === 'error') {
+          setMessages((previous) => [
+            ...previous,
+            {
+              id: Date.now(),
+              text: data.type === 'error' ? `Error: ${data.content ?? 'Please try again.'}` : data.content ?? '',
+              sender: 'bot',
+              properties: data.type === 'bot_response' && Array.isArray(data.properties)
+                ? data.properties
+                : undefined,
+            },
+          ])
+          setIsTyping(false)
+        } else if (data.type === 'tool_call') {
+          const approved = window.confirm(`Approve this action?\n${data.content ?? ''}`)
+          if (socket.readyState === WebSocket.OPEN) {
+            socket.send(JSON.stringify({ approval: approved ? 'yes' : 'no' }))
+          }
+        }
+      }
+
+      socket.onclose = (event: CloseEvent) => {
+        if (socketRef.current === socket) socketRef.current = null
+        if (event.code === 4401 || event.code === 4403) {
+          setMessages((previous) => [
+            ...previous,
+            {
+              id: Date.now(),
+              text: event.code === 4401
+                ? 'Your sign-in session could not be verified. Close chat and sign in again.'
+                : 'This site is not authorized to connect to Agam chat.',
+              sender: 'bot',
+            },
+          ])
+        } else if (event.code !== 1000 && event.code !== 4001 && event.code !== 4002 && shouldReconnect) {
+          reconnectTimer = window.setTimeout(connect, 3000)
+        }
+      }
+
+      socket.onerror = () => setIsTyping(false)
+    }
+
+    connect()
+    return () => {
+      shouldReconnect = false
+      if (reconnectTimer !== undefined) window.clearTimeout(reconnectTimer)
+      socketRef.current?.close(1000, 'Chat closed')
+      socketRef.current = null
+      setIsTyping(false)
+    }
+  }, [getIdToken, isOpen, threadId, userId, websiteId])
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth' })
+  }, [messages, reduceMotion])
+
+  const handleSendMessage = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const content = inputMessage.trim()
+    const socket = socketRef.current
+    if (!content || !socket || socket.readyState !== WebSocket.OPEN) return
+
+    setMessages((previous) => [...previous, { id: Date.now(), text: content, sender: 'user' }])
+    setInputMessage('')
+    setIsTyping(true)
+    socket.send(JSON.stringify({ content }))
+  }
 
   return (
-    <div className="fixed bottom-4 right-4 z-50">
-      <AnimatePresence>
-        {isOpen ? (
-          <motion.div
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 20 }}
-            className="bg-white rounded-lg shadow-xl w-80 sm:w-96 h-[70vh] max-h-[600px] flex flex-col"
-          >
-            <div className="bg-blue-600 text-white p-4 rounded-t-lg flex justify-between items-center">
-              <h2 className="text-lg font-semibold">Agam</h2>
-              <div className="flex space-x-2">
-                <button onClick={toggleChat} className="p-1 hover:bg-blue-700 rounded">
-                  <Minimize2 size={20} />
-                </button>
-                <button onClick={toggleChat} className="p-1 hover:bg-blue-700 rounded">
-                  <X size={20} />
-                </button>
+    <AnimatePresence>
+      {isOpen ? (
+        <motion.section
+          initial={reduceMotion ? false : { opacity: 0 }}
+          animate={reduceMotion ? undefined : { opacity: 1 }}
+          exit={reduceMotion ? undefined : { opacity: 0 }}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Chat with Agam"
+          className="chat-fullscreen fixed inset-0 z-[100] flex h-[100dvh] w-screen flex-col bg-white text-slate-900"
+        >
+          <header className="flex shrink-0 items-center justify-between border-b border-slate-200 bg-white px-4 py-3 sm:px-8">
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => onOpenChange(false)}
+                className="rounded-full p-2 text-slate-600 transition hover:bg-slate-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-700"
+                aria-label="Back to Agam home"
+              >
+                <ArrowLeft size={21} aria-hidden="true" />
+              </button>
+              <div>
+                <h2 className="font-semibold tracking-tight">Agam</h2>
+                <p className="text-xs text-slate-500">Home discovery assistant</p>
               </div>
             </div>
-            <div className="flex-grow overflow-y-auto p-4 space-y-4">
+            <button
+              type="button"
+              onClick={() => onOpenChange(false)}
+              className="rounded-full p-2 text-slate-600 transition hover:bg-slate-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-700"
+              aria-label="Close chat"
+            >
+              <X size={21} aria-hidden="true" />
+            </button>
+          </header>
+
+          <div className="mx-auto flex min-h-0 w-full max-w-5xl flex-1 flex-col px-4 sm:px-8">
+            <div className="flex-1 space-y-6 overflow-y-auto py-6 sm:py-10" aria-live="polite">
+              {messages.length === 0 && (
+                <div className="mx-auto mt-[8vh] max-w-2xl text-center">
+                  <p className="mb-3 text-sm font-semibold uppercase tracking-[.16em] text-emerald-800">Agam · Home discovery</p>
+                  <h1 className="text-3xl font-medium tracking-tight text-slate-900 sm:text-5xl">Let’s find a place that feels right.</h1>
+                  <p className="mx-auto mt-4 max-w-xl text-base leading-7 text-slate-600">Share your location, budget, and what matters most. I’ll help you explore your options.</p>
+                </div>
+              )}
               {messages.map((message) => (
                 <div key={message.id} className={`flex ${message.sender === 'user' ? 'justify-end' : 'justify-start'}`}>
-                  <div className={`max-w-[80%] p-3 rounded-lg break-words whitespace-pre-wrap ${message.sender === 'user' ? 'bg-blue-100 text-blue-900' : 'bg-gray-100'}`}>
-                    {message.text}
+                  <div className={`max-w-[95%] break-words rounded-2xl px-4 py-3 sm:max-w-[86%] sm:px-6 ${message.sender === 'user' ? 'bg-emerald-800 text-white' : 'bg-slate-50 text-slate-800 ring-1 ring-slate-200'}`}>
+                    {message.sender === 'bot' ? (
+                      <div className="chat-markdown">
+                        <ReactMarkdown
+                          remarkPlugins={[remarkGfm]}
+                          components={{
+                            a: ({ children, ...props }) => (
+                              <a {...props} target="_blank" rel="noopener noreferrer">{children}</a>
+                            ),
+                            table: ({ children }) => message.properties?.length
+                              ? null
+                              : <div className="chat-markdown-table"><table>{children}</table></div>,
+                          }}
+                        >
+                          {message.text}
+                        </ReactMarkdown>
+                        {message.properties?.map((property, propertyIndex) => {
+                          const savedItem = wishlistItems.find((item) => {
+                            try {
+                              return canonicalizeListingUrl(item.url) === canonicalizeListingUrl(property.url)
+                            } catch {
+                              return false
+                            }
+                          })
+                          return (
+                            <PropertyCard
+                              key={`${property.url}-${propertyIndex}`}
+                              property={property}
+                              savedItem={savedItem}
+                              onSave={onSaveProperty}
+                              onRemove={onRemoveProperty}
+                            />
+                          )
+                        })}
+                      </div>
+                    ) : message.text}
                   </div>
                 </div>
               ))}
-              {isTyping && (
-                <div className="flex justify-start">
-                  <div className="bg-gray-100 p-3 rounded-lg">
-                    <span className="animate-pulse">...</span>
-                  </div>
-                </div>
-              )}
+              {isTyping && <p className="text-sm text-slate-500" role="status">Agam is preparing a response…</p>}
               <div ref={messagesEndRef} />
             </div>
-            <form onSubmit={handleSendMessage} className="p-4 border-t">
-              <div className="flex space-x-2">
-                <input
-                  type="text"
+
+            <form onSubmit={handleSendMessage} className="shrink-0 border-t border-slate-200 bg-white py-4 sm:py-6">
+              <div className="flex items-end gap-3 rounded-2xl border border-slate-300 bg-white p-2 shadow-sm focus-within:border-emerald-700 focus-within:ring-2 focus-within:ring-emerald-100">
+                <label className="sr-only" htmlFor="agam-chat-message">Your message</label>
+                <textarea
+                  ref={inputRef}
+                  id="agam-chat-message"
                   value={inputMessage}
-                  onChange={(e) => setInputMessage(e.target.value)}
-                  placeholder="Type your message..."
-                  className="flex-grow p-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  onChange={(event) => setInputMessage(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' && !event.shiftKey) {
+                      event.preventDefault()
+                      event.currentTarget.form?.requestSubmit()
+                    }
+                  }}
+                  placeholder="Tell Agam what you’re looking for…"
+                  rows={1}
+                  className="max-h-36 min-h-11 min-w-0 flex-1 resize-y bg-transparent px-3 py-3 text-sm outline-none placeholder:text-slate-400"
                 />
-                <button type="submit" className="bg-blue-600 text-white p-2 rounded-lg hover:bg-blue-700 transition-colors">
-                  <Send size={20} />
+                <button type="submit" className="mb-1 rounded-xl bg-emerald-800 p-3 text-white transition hover:bg-emerald-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700" aria-label="Send message">
+                  <Send size={19} aria-hidden="true" />
                 </button>
               </div>
+              <p className="mt-2 text-center text-xs text-slate-400">Agam can make mistakes. Verify property details with the listing source.</p>
             </form>
-          </motion.div>
-        ) : (
-          <motion.button
-            initial={{ scale: 0 }}
-            animate={{ scale: 1 }}
-            exit={{ scale: 0 }}
-            whileHover={{ scale: 1.1 }}
-            whileTap={{ scale: 0.9 }}
-            onClick={toggleChat}
-            className="bg-blue-600 text-white p-4 rounded-full shadow-lg hover:bg-blue-700 transition-colors"
-          >
-            <MessageCircle size={24} />
-          </motion.button>
-        )}
-      </AnimatePresence>
-    </div>
+          </div>
+        </motion.section>
+      ) : (
+        <motion.button
+          initial={reduceMotion ? false : { scale: 0 }}
+          animate={reduceMotion ? undefined : { scale: 1 }}
+          exit={reduceMotion ? undefined : { scale: 0 }}
+          whileHover={reduceMotion ? undefined : { scale: 1.05 }}
+          whileTap={reduceMotion ? undefined : { scale: 0.96 }}
+          onClick={() => onOpenChange(true)}
+          className="fixed bottom-5 right-5 z-50 flex items-center gap-2 rounded-full bg-emerald-800 px-5 py-3 text-white shadow-lg transition-colors hover:bg-emerald-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700"
+          aria-label="Open Agam chat"
+        >
+          <MessageCircle size={22} aria-hidden="true" />
+          <span className="text-sm font-medium">Chat with Agam</span>
+        </motion.button>
+      )}
+    </AnimatePresence>
   )
 }

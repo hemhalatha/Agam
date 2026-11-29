@@ -1,0 +1,86 @@
+export type PropertyListing = {
+  title: string
+  url: string
+  summary: string
+  retrieved_at?: string
+}
+
+export type SavedProperty = PropertyListing & {
+  id: string
+  saved_at: string
+}
+
+type WishlistPage = {
+  data: SavedProperty[]
+  meta: {
+    limit: number
+    offset: number
+    has_more: boolean
+  }
+}
+
+const backendHttpUrl = (import.meta.env.VITE_BACKEND_WS_URL ?? 'ws://127.0.0.1:8000')
+  .replace(/^wss:/i, 'https:')
+  .replace(/^ws:/i, 'http:')
+
+async function request<T>(path: string, token: string, init: RequestInit = {}): Promise<T> {
+  const response = await fetch(`${backendHttpUrl}${path}`, {
+    ...init,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      ...(init.body ? { 'Content-Type': 'application/json' } : {}),
+      ...init.headers,
+    },
+  })
+
+  if (!response.ok) {
+    let message = 'Wishlist request failed. Please try again.'
+    try {
+      const payload = await response.json() as { detail?: unknown }
+      if (typeof payload.detail === 'string') message = payload.detail
+    } catch {
+      // Keep the user-facing fallback when the server returns no JSON body.
+    }
+    throw new Error(message)
+  }
+
+  if (response.status === 204) return undefined as T
+  return response.json() as Promise<T>
+}
+
+export function canonicalizeListingUrl(value: string): string {
+  const url = new URL(value)
+  url.hash = ''
+  url.hostname = url.hostname.toLowerCase()
+  if ((url.protocol === 'https:' && url.port === '443') || (url.protocol === 'http:' && url.port === '80')) {
+    url.port = ''
+  }
+  return url.toString()
+}
+
+export async function getWishlistItems(
+  token: string,
+  limit = 100,
+  offset = 0,
+): Promise<WishlistPage> {
+  const query = new URLSearchParams({ limit: String(limit), offset: String(offset) })
+  return request<WishlistPage>(`/api/v1/wishlist/items?${query}`, token)
+}
+
+export async function saveWishlistItem(
+  token: string,
+  property: PropertyListing,
+): Promise<SavedProperty> {
+  const response = await request<{ data: SavedProperty }>(
+    '/api/v1/wishlist/items',
+    token,
+    { method: 'POST', body: JSON.stringify(property) },
+  )
+  return response.data
+}
+
+export function removeWishlistItem(token: string, id: string): Promise<void> {
+  return request<void>(`/api/v1/wishlist/items/${encodeURIComponent(id)}`, token, {
+    method: 'DELETE',
+  })
+}
