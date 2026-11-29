@@ -56,6 +56,12 @@ def verify_firebase_id_token(id_token: str) -> Dict[str, Any]:
     app = _get_firebase_app()
     try:
         decoded_token = auth.verify_id_token(id_token, app=app, check_revoked=True)
+    except DefaultCredentialsError as error:
+        # ApplicationDefault credentials are loaded lazily by Firebase Admin,
+        # so missing ADC can surface here rather than during app initialization.
+        raise FirebaseAuthConfigurationError(
+            "Firebase Admin Application Default Credentials are unavailable."
+        ) from error
     except (ValueError, exceptions.FirebaseError) as error:
         raise InvalidFirebaseToken("Firebase ID token verification failed.") from error
 
