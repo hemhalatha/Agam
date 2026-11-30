@@ -59,7 +59,7 @@ class PropertyListingFactsResponse(BaseModel):
     class Config:
         extra = "forbid"
 
-# Criteria extraction uses function calling for consistent provider support.
+# Criteria extraction uses JSON mode for Groq's OpenAI-compatible endpoint.
 structured_llm = with_provider_fallback(
     model.with_structured_output(SearchCriteriaObject, method="json_mode"),
     fallback_model.with_structured_output(
@@ -215,18 +215,71 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
         extraction_failed = False
         try:
             with timed_step("model.property_details", config):
-                extracted = listing_details_llm.invoke(
-                    [
-                        {"role": "system", "content": PROPERTY_FACTS_PROMPT},
-                        {"role": "user", "content": json.dumps(sources)},
-                    ],
-                    config=config,
-                )
-            listing_facts = (
-                extracted.listings
-                if hasattr(extracted, "listings")
-                else extracted.get("listings", [])
-            )
+                try:
+                    extracted = listing_details_llm.invoke(
+                        [
+                            {"role": "system", "content": PROPERTY_FACTS_PROMPT},
+                            {
+                                "role": "user",
+                                "content": json.dumps(
+                                    sources, ensure_ascii=False, separators=(",", ":")
+                                ),
+                            },
+                        ],
+                        config=config,
+                    )
+                    listing_facts = (
+                        extracted.listings
+                        if hasattr(extracted, "listings")
+                        else extracted.get("listings", [])
+                    )
+                except Exception as error:
+                    if getattr(error, "status_code", None) != 413:
+                        raise
+
+                    logger.warning(
+                        "Property detail request was too large; retrying in compact batches."
+                    )
+                    listing_facts = []
+                    compact_batch_size = 2
+                    compact_text_limit = 3000
+                    for batch_start in range(0, len(sources), compact_batch_size):
+                        batch_number = batch_start // compact_batch_size + 1
+                        compact_sources = [
+                            {
+                                **source,
+                                "page_text": source["page_text"][:compact_text_limit],
+                            }
+                            for source in sources[
+                                batch_start : batch_start + compact_batch_size
+                            ]
+                        ]
+                        with timed_step(
+                            f"model.property_details.compact_batch_{batch_number}",
+                            config,
+                        ):
+                            batch_extracted = listing_details_llm.invoke(
+                                [
+                                    {
+                                        "role": "system",
+                                        "content": PROPERTY_FACTS_PROMPT,
+                                    },
+                                    {
+                                        "role": "user",
+                                        "content": json.dumps(
+                                            compact_sources,
+                                            ensure_ascii=False,
+                                            separators=(",", ":"),
+                                        ),
+                                    },
+                                ],
+                                config=config,
+                            )
+                        listing_facts.extend(
+                            batch_extracted.listings
+                            if hasattr(batch_extracted, "listings")
+                            else batch_extracted.get("listings", [])
+                        )
             for facts in listing_facts:
                 if not isinstance(facts, PropertyListingFacts):
                     facts = PropertyListingFacts.parse_obj(facts)
