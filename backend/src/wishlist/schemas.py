@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID
 
@@ -36,12 +36,33 @@ def normalize_listing_url(value: str) -> str:
     return urlunsplit((scheme, host, parsed.path or "/", parsed.query, ""))
 
 
+class PropertyDetails(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source_coverage: Literal["full", "snippet"] | None = None
+    exact_location: str | None = Field(default=None, max_length=500)
+    bhk: str | None = Field(default=None, max_length=200)
+    floor: str | None = Field(default=None, max_length=200)
+    building_age: str | None = Field(default=None, max_length=200)
+    transaction_type: str | None = Field(default=None, max_length=80)
+    price: str | None = Field(default=None, max_length=300)
+    contact_details: str | None = Field(default=None, max_length=500)
+    area: str | None = Field(default=None, max_length=200)
+    parking: str | None = Field(default=None, max_length=200)
+    balcony: str | None = Field(default=None, max_length=200)
+    terrace: str | None = Field(default=None, max_length=200)
+    facing: str | None = Field(default=None, max_length=200)
+    bathrooms: str | None = Field(default=None, max_length=200)
+    furnishing: str | None = Field(default=None, max_length=200)
+
+
 class WishlistItemCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     title: str = Field(min_length=1, max_length=200)
     url: str = Field(min_length=1, max_length=2048)
     summary: str = Field(default="", max_length=1000)
+    details: PropertyDetails | None = None
 
     @field_validator("title")
     @classmethod
@@ -69,6 +90,7 @@ class WishlistItemResponse(BaseModel):
     title: str
     url: str
     summary: str
+    details: PropertyDetails | None = None
     saved_at: datetime
 
 

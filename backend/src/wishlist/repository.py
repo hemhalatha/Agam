@@ -30,6 +30,10 @@ def add_item(
         )
     )
     if existing is not None:
+        if item.details is not None:
+            existing.details = item.details.model_dump(mode="json")
+            session.commit()
+            session.refresh(existing)
         return existing, False
 
     saved_item = WishlistItem(
@@ -38,6 +42,7 @@ def add_item(
         url=item.url,
         title=item.title,
         summary=item.summary,
+        details=item.details.model_dump(mode="json") if item.details else None,
     )
     session.add(saved_item)
     try:
