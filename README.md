@@ -69,13 +69,20 @@ Calendar appointments do not independently establish confirmation from an extern
 
 ### 5. Context-Aware Assistance
 
-- Maintain session-level conversational history.
+- Maintain conversational history across browser sessions.
 - Retain structured property search preferences.
 - Support follow-up queries without requiring users to repeat their requirements.
 - Maintain separate conversation threads.
 - Update search criteria dynamically as user preferences evolve.
 
-### 6. Live Property Discovery
+### 6. Saved Conversation History
+
+- Browse and reopen previous conversations from the history panel.
+- Continue a saved conversation with its transcript and search preferences.
+- Delete a conversation and its stored messages.
+- Keep each account's history private through Firebase-authenticated, user-scoped APIs.
+
+### 7. Live Property Discovery
 
 - Search the web for candidate listings using the user's request and preferences.
 - Return source excerpts, links, and retrieval timestamps.
@@ -641,9 +648,9 @@ FIRECRAWL_API_KEY=your_firecrawl_api_key
 REDIS_URL=redis://localhost:6379/0
 ```
 
-#### PostgreSQL wishlist storage
+#### PostgreSQL wishlist and conversation storage
 
-The wishlist API requires a running PostgreSQL server and a database created for Agam. For a local setup:
+The wishlist API and saved chat history require a running PostgreSQL server and a database created for Agam. For a local setup:
 
 1. Install PostgreSQL and make sure its service is running.
 2. Open PowerShell and connect as the PostgreSQL administrator (the default local administrator is often `postgres`):
@@ -674,7 +681,7 @@ The wishlist API requires a running PostgreSQL server and a database created for
    python -m alembic upgrade head
    ```
 
-Confirm the migration with `python -m alembic current`. Start the backend and frontend as described below; signing in then lets users save and remove listing cards from their wishlist. Without `DATABASE_URL` and a reachable database, the rest of the chat remains available, but wishlist API requests return `503`. For cloud deployment, put the URL in the hosting platform's secret settings and run migrations as a deployment step.
+Confirm the migration with `python -m alembic current`. Run `python -m alembic upgrade head` again after pulling schema updates. Start the backend and frontend as described below; signing in then enables both saved homes and persistent chat history. Without `DATABASE_URL` and a reachable, migrated database, history and wishlist requests are unavailable. For cloud deployment, put the URL in the hosting platform's secret settings and run migrations as a deployment step.
 
 Never commit API keys, OAuth tokens or other sensitive credentials to version control.
 
@@ -762,6 +769,11 @@ The existing frontend WebSocket URL is hardcoded to localhost and should be upda
 |---|---|---|
 | `/` | HTTP GET | Backend root endpoint |
 | `/ws/{website_id}/{thread_id}` | WebSocket | Real-time website chat |
+| `/api/v1/conversations` | HTTP GET | List the signed-in user's conversations |
+| `/api/v1/conversations/{conversation_id}` | HTTP GET | Load a conversation transcript |
+| `/api/v1/conversations/{conversation_id}` | HTTP DELETE | Delete a conversation and its messages |
+| `/api/v1/wishlist/items` | HTTP GET/POST | List or save homes for the signed-in user |
+| `/api/v1/wishlist/items/{item_id}` | HTTP DELETE | Remove a saved home |
 | `/sms` | HTTP POST | Incoming Twilio SMS messages; disabled without Twilio credentials |
 | `/retell-webhook` | HTTP POST | Retell AI webhook events; disabled without a Retell key |
 | `/retell-llm-websocket/{call_id}` | WebSocket | Voice agent communication; disabled without a Retell key |
@@ -912,7 +924,7 @@ No numerical performance improvements are claimed until these metrics have been 
 - [x] Search Criteria Agent
 - [x] Appointment Agent
 - [x] Structured property retrieval
-- [x] Session-level conversational memory
+- [x] Persistent, user-scoped chat history
 - [x] WebSocket-based chat interface
 - [x] Google Calendar integration
 - [x] Human-in-the-loop calendar execution
@@ -935,7 +947,7 @@ No numerical performance improvements are claimed until these metrics have been 
 
 - [ ] Duplicate listing detection
 - [ ] Preference-based property ranking
-- [ ] PostgreSQL migration
+- [x] PostgreSQL migrations for wishlist and chat history
 - [ ] Redis caching
 - [ ] Geospatial property search
 - [ ] Landmark proximity analysis
@@ -959,7 +971,7 @@ No numerical performance improvements are claimed until these metrics have been 
 
 - Search results are web candidates and can be stale, duplicated or incomplete.
 - Agam does not independently verify listing availability, price accuracy or eligibility.
-- Conversation checkpoints are stored in memory and do not survive server restarts.
+- LangGraph checkpoints are process-local; saved conversations and search preferences are stored in PostgreSQL and reloaded for continuation after a restart.
 - Outbound appointment confirmation SMS functionality is currently a placeholder.
 - Property search returns web-search candidates and does not independently verify availability or listing accuracy.
 - Listing ranking, deduplication, and direct integrations with property platforms remain planned enhancements.
