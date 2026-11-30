@@ -16,8 +16,13 @@ def search_properties(
     criteria: Dict[str, Any],
     client: Optional[Any] = None,
     api_key: Optional[str] = None,
+    allow_query_location: bool = False,
 ) -> List[Dict[str, Any]]:
-    if not criteria.get("city") and not criteria.get("state"):
+    if (
+        not criteria.get("city")
+        and not criteria.get("state")
+        and not allow_query_location
+    ):
         raise ValueError("A city or region is required to search for property listings.")
 
     key = api_key if api_key is not None else os.getenv("TAVILY_API_KEY", "")
@@ -32,6 +37,7 @@ def search_properties(
             search_depth="advanced",
             max_results=5,
             include_answer=False,
+            include_raw_content="markdown",
         )
     except Exception as error:
         raise PropertySearchUnavailable("The property search provider is unavailable.") from error
@@ -96,6 +102,11 @@ def _normalize_results(response: Dict[str, Any]) -> List[Dict[str, Any]]:
                 "title": title.strip()[:200],
                 "url": normalized_url,
                 "content": content.strip()[:800] if isinstance(content, str) else "",
+                "raw_content": (
+                    result.get("raw_content", "")[:6000]
+                    if isinstance(result.get("raw_content"), str)
+                    else ""
+                ),
                 "score": result.get("score"),
                 "retrieved_at": retrieved_at,
             }
