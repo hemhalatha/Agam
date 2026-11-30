@@ -3,6 +3,25 @@ export type PropertyListing = {
   url: string
   summary: string
   retrieved_at?: string
+  details?: PropertyDetails | null
+}
+
+export type PropertyDetails = {
+  source_coverage?: 'full' | 'snippet' | null
+  exact_location?: string | null
+  bhk?: string | null
+  floor?: string | null
+  building_age?: string | null
+  transaction_type?: string | null
+  price?: string | null
+  contact_details?: string | null
+  area?: string | null
+  parking?: string | null
+  balcony?: string | null
+  terrace?: string | null
+  facing?: string | null
+  bathrooms?: string | null
+  furnishing?: string | null
 }
 
 export type SavedProperty = PropertyListing & {
@@ -80,6 +99,7 @@ export async function saveWishlistItem(
         title: property.title,
         url: property.url,
         summary: property.summary,
+        details: property.details ?? null,
       }),
     },
   )

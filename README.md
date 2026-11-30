@@ -85,7 +85,10 @@ Calendar appointments do not independently establish confirmation from an extern
 ### 7. Live Property Discovery
 
 - Search the web for candidate listings using the user's request and preferences.
-- Return source excerpts, links, and retrieval timestamps.
+- Extract property facts from each source page and keep the source URL attached to that same result.
+- Show concise result bullets and listing cards for location, BHK, floor, building age, price, contact, area, parking, balcony, terrace, facing, bathrooms and furnishing.
+- Mark details missing from a source instead of filling them in.
+- Keep extracted details with saved homes and conversation history.
 - Clearly tell users that availability and listing details require verification.
 
 ---
