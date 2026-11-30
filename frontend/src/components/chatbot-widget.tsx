@@ -2,9 +2,13 @@ import { useEffect, useRef, useState, type FormEvent } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
-import { ArrowLeft, MessageCircle, Send, X } from 'lucide-react'
+import { ArrowLeft, History, MessageCircle, Send, X } from 'lucide-react'
 import { v4 as uuidv4 } from 'uuid'
 import PropertyCard from './property-card'
+import {
+  ConversationApiError,
+  getConversation,
+} from '../lib/conversation-api'
 import {
   canonicalizeListingUrl,
   type PropertyListing,
@@ -12,7 +16,7 @@ import {
 } from '../lib/wishlist-api'
 
 type ChatMessage = {
-  id: number
+  id: string
   text: string
   sender: 'user' | 'bot'
   properties?: PropertyListing[]
@@ -21,10 +25,12 @@ type ChatMessage = {
 type ChatbotWidgetProps = {
   websiteId: string
   userId: string
+  conversationId: string
   getIdToken: (forceRefresh?: boolean) => Promise<string>
   isOpen: boolean
   starterMessage: string | null
   onOpenChange: (isOpen: boolean) => void
+  onOpenHistory: () => void
   wishlistItems: SavedProperty[]
   onSaveProperty: (property: PropertyListing) => Promise<void>
   onRemoveProperty: (property: SavedProperty) => Promise<void>
@@ -41,10 +47,12 @@ const websocketBaseUrl = import.meta.env.VITE_BACKEND_WS_URL ?? 'ws://127.0.0.1:
 export default function ChatbotWidget({
   websiteId,
   userId,
+  conversationId,
   getIdToken,
   isOpen,
   starterMessage,
   onOpenChange,
+  onOpenHistory,
   wishlistItems,
   onSaveProperty,
   onRemoveProperty,
@@ -53,30 +61,52 @@ export default function ChatbotWidget({
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [inputMessage, setInputMessage] = useState('')
   const [isTyping, setIsTyping] = useState(false)
-  const [threadId, setThreadId] = useState<string | null>(null)
+  const [historyStatus, setHistoryStatus] = useState<'loading' | 'ready' | 'error'>('loading')
+  const [historyError, setHistoryError] = useState<string | null>(null)
+  const [historyRetry, setHistoryRetry] = useState(0)
+  const [loadedConversationId, setLoadedConversationId] = useState<string | null>(null)
   const socketRef = useRef<WebSocket | null>(null)
   const messagesEndRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<HTMLTextAreaElement | null>(null)
 
   useEffect(() => {
+    let active = true
     setMessages([])
-    const storageKey = `agam.threadId.${userId}`
-    let storedThreadId: string | null = null
-    try {
-      storedThreadId = localStorage.getItem(storageKey)
-    } catch {
-      // The chat can still use a per-mount thread when browser storage is unavailable.
-    }
-    const nextThreadId = storedThreadId || uuidv4()
-    if (!storedThreadId) {
+    setLoadedConversationId(null)
+    setHistoryStatus('loading')
+    setHistoryError(null)
+
+    const loadConversation = async () => {
+      let canOpen = false
       try {
-        localStorage.setItem(storageKey, nextThreadId)
-      } catch {
-        // Thread IDs are also scoped to the verified user on the backend.
+        const token = await getIdToken()
+        const conversation = await getConversation(token, conversationId)
+        if (!active) return
+        setMessages(conversation.messages.map((message) => ({
+          id: message.id,
+          text: message.content,
+          sender: message.role === 'user' ? 'user' : 'bot',
+          properties: message.properties ?? undefined,
+        })))
+        canOpen = true
+      } catch (cause) {
+        if (!active) return
+        if (cause instanceof ConversationApiError && cause.status === 404) {
+          canOpen = true
+        } else {
+          setHistoryError(cause instanceof Error ? cause.message : 'Could not load this conversation.')
+        }
+      } finally {
+        if (active) {
+          setHistoryStatus(canOpen ? 'ready' : 'error')
+          if (canOpen) setLoadedConversationId(conversationId)
+        }
       }
     }
-    setThreadId(nextThreadId)
-  }, [userId])
+
+    void loadConversation()
+    return () => { active = false }
+  }, [conversationId, getIdToken, historyRetry, userId])
 
   useEffect(() => {
     if (!isOpen) return
@@ -100,14 +130,14 @@ export default function ChatbotWidget({
   }, [isOpen, starterMessage])
 
   useEffect(() => {
-    if (!isOpen || !threadId) return
+    if (!isOpen || historyStatus !== 'ready' || loadedConversationId !== conversationId) return
 
     let shouldReconnect = true
     let reconnectTimer: number | undefined
 
     const connect = () => {
       const socket = new WebSocket(
-        `${websocketBaseUrl}/ws/${encodeURIComponent(websiteId)}/${encodeURIComponent(threadId)}`,
+        `${websocketBaseUrl}/ws/${encodeURIComponent(websiteId)}/${encodeURIComponent(conversationId)}`,
       )
       socketRef.current = socket
 
@@ -120,7 +150,7 @@ export default function ChatbotWidget({
         } catch {
           setMessages((previous) => [
             ...previous,
-            { id: Date.now(), text: 'Your sign-in session could not be verified. Please sign in again.', sender: 'bot' },
+            { id: uuidv4(), text: 'Your sign-in session could not be verified. Please sign in again.', sender: 'bot' },
           ])
           socket.close(4401, 'Authentication failed')
         }
@@ -132,7 +162,7 @@ export default function ChatbotWidget({
         } catch {
           setMessages((previous) => [
             ...previous,
-            { id: Date.now(), text: 'Agam sent an unreadable response. Please try again.', sender: 'bot' },
+            { id: uuidv4(), text: 'Agam sent an unreadable response. Please try again.', sender: 'bot' },
           ])
           return
         }
@@ -143,7 +173,7 @@ export default function ChatbotWidget({
           setMessages((previous) => [
             ...previous,
             {
-              id: Date.now(),
+              id: uuidv4(),
               text: data.type === 'error' ? `Error: ${data.content ?? 'Please try again.'}` : data.content ?? '',
               sender: 'bot',
               properties: data.type === 'bot_response' && Array.isArray(data.properties)
@@ -166,7 +196,7 @@ export default function ChatbotWidget({
           setMessages((previous) => [
             ...previous,
             {
-              id: Date.now(),
+              id: uuidv4(),
               text: event.code === 4401
                 ? 'Your sign-in session could not be verified. Close chat and sign in again.'
                 : 'This site is not authorized to connect to Agam chat.',
@@ -189,7 +219,7 @@ export default function ChatbotWidget({
       socketRef.current = null
       setIsTyping(false)
     }
-  }, [getIdToken, isOpen, threadId, userId, websiteId])
+  }, [conversationId, getIdToken, historyStatus, isOpen, loadedConversationId, userId, websiteId])
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth' })
@@ -201,7 +231,7 @@ export default function ChatbotWidget({
     const socket = socketRef.current
     if (!content || !socket || socket.readyState !== WebSocket.OPEN) return
 
-    setMessages((previous) => [...previous, { id: Date.now(), text: content, sender: 'user' }])
+    setMessages((previous) => [...previous, { id: uuidv4(), text: content, sender: 'user' }])
     setInputMessage('')
     setIsTyping(true)
     socket.send(JSON.stringify({ content }))
@@ -234,18 +264,37 @@ export default function ChatbotWidget({
                 <p className="text-xs text-slate-500">Home discovery assistant</p>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => onOpenChange(false)}
-              className="rounded-full p-2 text-slate-600 transition hover:bg-slate-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-700"
-              aria-label="Close chat"
-            >
-              <X size={21} aria-hidden="true" />
-            </button>
+            <div className="chat-header-actions">
+              <button
+                type="button"
+                onClick={onOpenHistory}
+                className="chat-history-button"
+              >
+                <History size={17} aria-hidden="true" />
+                <span>History</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenChange(false)}
+                className="rounded-full p-2 text-slate-600 transition hover:bg-slate-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-700"
+                aria-label="Close chat"
+              >
+                <X size={21} aria-hidden="true" />
+              </button>
+            </div>
           </header>
 
           <div className="mx-auto flex min-h-0 w-full max-w-5xl flex-1 flex-col px-4 sm:px-8">
             <div className="flex-1 space-y-6 overflow-y-auto py-6 sm:py-10" aria-live="polite">
+              {historyStatus === 'loading' && (
+                <p className="text-center text-sm text-slate-500" role="status">Loading this conversation…</p>
+              )}
+              {historyStatus === 'error' && (
+                <div className="conversation-load-error" role="alert">
+                  <p>{historyError ?? 'This conversation could not be loaded.'}</p>
+                  <button type="button" onClick={() => setHistoryRetry((value) => value + 1)}>Try again</button>
+                </div>
+              )}
               {messages.length === 0 && (
                 <div className="mx-auto mt-[8vh] max-w-2xl text-center">
                   <p className="mb-3 text-sm font-semibold uppercase tracking-[.16em] text-emerald-800">Agam · Home discovery</p>
