@@ -124,6 +124,29 @@ PROPERTY_FACT_LENGTHS = {
     "furnishing": 200,
 }
 
+_PROPERTY_FACT_SIGNAL = re.compile(
+    r"\b(?:bhk|bedrooms?|bathrooms?|floors?|years? old|built in|"
+    r"parking|balcon(?:y|ies)|terrace|facing|furnished|unfurnished|"
+    r"contact|phone|mobile|address|locality|ready to move)\b|"
+    r"₹|\b(?:rs\.?|inr)\s?[\d,.]+|\b(?:sq\.?\s?ft|sq\.?\s?m|"
+    r"square feet|square metres?)\b",
+    re.IGNORECASE,
+)
+
+
+def _compact_property_text(page_text: str, max_chars: int) -> str:
+    """Keep fact-bearing excerpts from across a page for a bounded retry."""
+    segments = [
+        segment.strip()
+        for segment in re.split(r"(?<=[.!?;])\s+|[\r\n]+", page_text)
+        if segment.strip()
+    ]
+    relevant_segments = [
+        segment for segment in segments if _PROPERTY_FACT_SIGNAL.search(segment)
+    ]
+    excerpt = "\n".join(relevant_segments or [page_text])
+    return excerpt[:max_chars]
+
 def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
     last_tool_call = state["messages"][-1].tool_calls[0]
     tool_call_id = last_tool_call["id"]
@@ -251,7 +274,9 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
                         compact_sources = [
                             {
                                 **source,
-                                "page_text": source["page_text"][:compact_text_limit],
+                                "page_text": _compact_property_text(
+                                    source["page_text"], compact_text_limit
+                                ),
                             }
                             for source in sources[
                                 batch_start : batch_start + compact_batch_size
