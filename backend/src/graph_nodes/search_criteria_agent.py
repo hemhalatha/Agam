@@ -33,7 +33,7 @@ class SearchCriteriaObject(BaseModel):
 
 class PropertyListingFacts(BaseModel):
     source_index: int
-    is_specific_listing: bool = False
+    is_specific_listing: bool
     exact_location: str | None = Field(default=None, max_length=500)
     bhk: str | None = Field(default=None, max_length=200)
     floor: str | None = Field(default=None, max_length=200)
