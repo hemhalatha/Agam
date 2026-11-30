@@ -103,7 +103,7 @@ def _normalize_results(response: Dict[str, Any]) -> List[Dict[str, Any]]:
                 "url": normalized_url,
                 "content": content.strip()[:800] if isinstance(content, str) else "",
                 "raw_content": (
-                    result.get("raw_content", "")[:6000]
+                    result.get("raw_content", "")[:8000]
                     if isinstance(result.get("raw_content"), str)
                     else ""
                 ),
