@@ -3,9 +3,14 @@ import json
 import logging
 from datetime import datetime
 from typing import List
+from uuid import UUID
 
-from langchain_core.messages import HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from sqlalchemy.exc import SQLAlchemyError
 
+from src.conversations import service as conversation_service
+from src.conversations.repository import ConversationNotFound
+from src.db import DatabaseNotConfigured
 from src.util.appointment_tools import sensitive_tool_names
 from src.util.timing import attach_request_id, timed_step
 
@@ -26,21 +31,80 @@ async def process_message(
         return
 
     user_message = HumanMessage(content=data["content"])
+    configurable = config.get("configurable", {})
+    user_id = configurable.get("user_id")
+    conversation_id_value = configurable.get("conversation_id")
+    graph_messages = [user_message]
+    initial_search_criteria = None
+    history_enabled = False
+
+    if user_id and conversation_id_value:
+        try:
+            conversation_id = UUID(str(conversation_id_value))
+            stored_context = conversation_service.start_user_turn(
+                user_id, conversation_id, data["content"]
+            )
+            configurable = {
+                **configurable,
+                "thread_id": f"{user_id}:{stored_context['checkpoint_id']}",
+                "conversation_history_enabled": True,
+                "conversation_search_criteria": stored_context["search_criteria"],
+            }
+            config = {**config, "configurable": configurable}
+            checkpoint = graph.get_state(config)
+            checkpoint_messages = (checkpoint.values or {}).get("messages", [])
+            if not checkpoint_messages:
+                graph_messages = [
+                    HumanMessage(content=message["content"])
+                    if message["role"] == "user"
+                    else AIMessage(content=message["content"])
+                    for message in stored_context["messages"]
+                ] + [user_message]
+                initial_search_criteria = stored_context["search_criteria"]
+            history_enabled = True
+        except ConversationNotFound:
+            await send_response(
+                sender,
+                "This conversation is unavailable. Please start a new chat or choose one from history.",
+                config,
+            )
+            return
+        except (DatabaseNotConfigured, SQLAlchemyError) as error:
+            logger.error(
+                "Conversation history unavailable (%s).",
+                type(error).__name__,
+            )
+
     last_event = None
     final_content = ""
     property_results = []
+    final_state = {}
 
     with timed_step("graph.execution", config):
         for event in graph.stream(
-            {"messages": [user_message], "property_results": []},
+            {
+                "messages": graph_messages,
+                "property_results": [],
+                **(
+                    {"search_criteria": initial_search_criteria}
+                    if initial_search_criteria is not None
+                    else {}
+                ),
+            },
             config,
             stream_mode="values",
         ):
+            final_state = event
             property_results = event.get("property_results", property_results)
             if "messages" in event and event["messages"]:
                 last_event = event["messages"][-1]
                 if last_event.content:
                     final_content = last_event.content
+
+    if history_enabled:
+        configurable["conversation_search_criteria"] = final_state.get(
+            "search_criteria", initial_search_criteria or {}
+        )
 
     if final_content:
         await send_response(sender, final_content, config, property_results)
@@ -76,6 +140,22 @@ async def handle_sensitive_tool_call(sender, graph, tool_call_id, config):
         return "User did not respond in time."
 
     user_approval = approval_data.get("content", "").strip().lower()
+    configurable = config.get("configurable", {})
+    if configurable.get("conversation_history_enabled") and user_approval:
+        try:
+            conversation_service.save_message(
+                configurable["user_id"],
+                UUID(configurable["conversation_id"]),
+                "user",
+                user_approval,
+                search_criteria=configurable.get("conversation_search_criteria"),
+            )
+        except (DatabaseNotConfigured, SQLAlchemyError, ConversationNotFound) as error:
+            logger.error(
+                "Could not persist conversation approval (%s).",
+                type(error).__name__,
+            )
+
     if user_approval == "yes":
         final_content = ""
         with timed_step("graph.resume_after_approval", config):
@@ -135,6 +215,21 @@ async def send_response(sender: MessageAdapter, response, config, property_resul
     configurable = config.get("configurable", {})
     if "response_id" in configurable:
         response_payload["response_id"] = configurable["response_id"]
+    if configurable.get("conversation_history_enabled"):
+        try:
+            conversation_service.save_message(
+                configurable["user_id"],
+                UUID(configurable["conversation_id"]),
+                "assistant",
+                response if isinstance(response, str) else str(response),
+                properties=property_results,
+                search_criteria=configurable.get("conversation_search_criteria"),
+            )
+        except (DatabaseNotConfigured, SQLAlchemyError, ConversationNotFound) as error:
+            logger.error(
+                "Could not persist conversation response (%s).",
+                type(error).__name__,
+            )
     with timed_step("response.send", config):
         await sender.send_json(response_payload)
 

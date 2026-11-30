@@ -22,6 +22,7 @@ from .custom_types import (
 from .voice_llm_client import VoiceLlmClient
 
 from src.graph import create_graph
+from src.api.conversations import router as conversations_router
 from src.api.wishlist import router as wishlist_router
 from src.util.channel_config import calling_enabled, messaging_enabled
 from src.util.firebase_auth import (
@@ -45,6 +46,7 @@ logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO)
 
 app = FastAPI()
+app.include_router(conversations_router)
 app.include_router(wishlist_router)
 
 # CORS middleware setup
@@ -148,6 +150,7 @@ async def websocket_endpoint(
     config = {
         "configurable": {
             "user_id": user_id,
+            "conversation_id": normalized_thread_id,
             "thread_id": f"{user_id}:{normalized_thread_id}",
         }
     }

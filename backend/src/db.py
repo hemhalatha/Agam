@@ -40,6 +40,35 @@ def get_engine() -> Engine:
     return _engine_for_url(resolve_database_url())
 
 
+def get_database_session() -> Generator[Session, None, None]:
+    try:
+        engine = get_engine()
+    except DatabaseNotConfigured as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Database storage is not configured yet.",
+        ) from error
+    except SQLAlchemyError as error:
+        logger.error("Database configuration failed: %s", type(error).__name__)
+        raise HTTPException(
+            status_code=503,
+            detail="Database storage is temporarily unavailable.",
+        ) from error
+
+    session = Session(engine)
+    try:
+        yield session
+    except SQLAlchemyError as error:
+        session.rollback()
+        logger.error("Database operation failed: %s", type(error).__name__)
+        raise HTTPException(
+            status_code=503,
+            detail="Database storage is temporarily unavailable.",
+        ) from error
+    finally:
+        session.close()
+
+
 def get_wishlist_session() -> Generator[Session, None, None]:
     try:
         engine = get_engine()

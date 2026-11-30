@@ -5,6 +5,7 @@ from dotenv import load_dotenv
 from sqlalchemy import engine_from_config, pool
 
 from src.db import Base, resolve_database_url
+from src.conversations.models import Conversation, ConversationMessage  # noqa: F401
 from src.wishlist.models import WishlistItem  # noqa: F401
 
 load_dotenv()
