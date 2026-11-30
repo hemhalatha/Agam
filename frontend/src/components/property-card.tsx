@@ -26,13 +26,6 @@ export default function PropertyCard({ property, savedItem, onSave, onRemove }: 
     }
   }
 
-  const detailFallback = property.details?.source_coverage === 'snippet'
-    ? 'Not found in search snippet'
-    : property.details?.source_coverage === 'full'
-      ? 'Not stated in listing'
-      : property.retrieved_at
-        ? 'Details were not extracted for this result'
-        : 'Not captured when this home was saved'
   const rentOrSaleLabel = property.details?.transaction_type?.toLowerCase().includes('rent')
     ? 'Rent amount'
     : property.details?.transaction_type?.toLowerCase().includes('sale')
@@ -53,6 +46,7 @@ export default function PropertyCard({ property, savedItem, onSave, onRemove }: 
     ['Bathrooms', property.details?.bathrooms],
     ['Furnishing', property.details?.furnishing],
   ] as const
+  const availableDetails = details.filter(([, value]) => Boolean(value?.trim()))
   const primaryPrice = property.details?.price
   const primaryLocation = property.details?.exact_location
 
@@ -68,14 +62,16 @@ export default function PropertyCard({ property, savedItem, onSave, onRemove }: 
           </p>
         )}
         {property.summary && <p className="property-card-summary">{property.summary}</p>}
-        <dl className="property-card-details">
-          {details.map(([label, value]) => (
-            <div className="property-card-detail" key={label}>
-              <dt>{label}</dt>
-              <dd>{value?.trim() || detailFallback}</dd>
-            </div>
-          ))}
-        </dl>
+        {availableDetails.length > 0 && (
+          <dl className="property-card-details">
+            {availableDetails.map(([label, value]) => (
+              <div className="property-card-detail" key={label}>
+                <dt>{label}</dt>
+                <dd>{value?.trim()}</dd>
+              </div>
+            ))}
+          </dl>
+        )}
         {property.retrieved_at && (
           <small>Found {new Date(property.retrieved_at).toLocaleDateString()}</small>
         )}
