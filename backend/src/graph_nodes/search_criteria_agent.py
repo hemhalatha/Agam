@@ -213,6 +213,7 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
         ]
         facts_by_index = {}
         extraction_failed = False
+        extraction_partial = False
         try:
             with timed_step("model.property_details", config):
                 try:
@@ -243,6 +244,8 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
                     listing_facts = []
                     compact_batch_size = 2
                     compact_text_limit = 3000
+                    compact_batch_failures = 0
+                    compact_batch_successes = 0
                     for batch_start in range(0, len(sources), compact_batch_size):
                         batch_number = batch_start // compact_batch_size + 1
                         compact_sources = [
@@ -254,32 +257,46 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
                                 batch_start : batch_start + compact_batch_size
                             ]
                         ]
-                        with timed_step(
-                            f"model.property_details.compact_batch_{batch_number}",
-                            config,
-                        ):
-                            batch_extracted = listing_details_llm.invoke(
-                                [
-                                    {
-                                        "role": "system",
-                                        "content": PROPERTY_FACTS_PROMPT,
-                                    },
-                                    {
-                                        "role": "user",
-                                        "content": json.dumps(
-                                            compact_sources,
-                                            ensure_ascii=False,
-                                            separators=(",", ":"),
-                                        ),
-                                    },
-                                ],
-                                config=config,
+                        try:
+                            with timed_step(
+                                f"model.property_details.compact_batch_{batch_number}",
+                                config,
+                            ):
+                                batch_extracted = listing_details_llm.invoke(
+                                    [
+                                        {
+                                            "role": "system",
+                                            "content": PROPERTY_FACTS_PROMPT,
+                                        },
+                                        {
+                                            "role": "user",
+                                            "content": json.dumps(
+                                                compact_sources,
+                                                ensure_ascii=False,
+                                                separators=(",", ":"),
+                                            ),
+                                        },
+                                    ],
+                                    config=config,
+                                )
+                        except Exception as batch_error:
+                            compact_batch_failures += 1
+                            logger.warning(
+                                "Property detail batch %s failed; retaining other verified results (error=%s, status=%s).",
+                                batch_number,
+                                type(batch_error).__name__,
+                                getattr(batch_error, "status_code", None),
                             )
+                            continue
+
+                        compact_batch_successes += 1
                         listing_facts.extend(
                             batch_extracted.listings
                             if hasattr(batch_extracted, "listings")
                             else batch_extracted.get("listings", [])
                         )
+                    extraction_failed = compact_batch_successes == 0
+                    extraction_partial = compact_batch_failures > 0 and not extraction_failed
             for facts in listing_facts:
                 if not isinstance(facts, PropertyListingFacts):
                     facts = PropertyListingFacts.parse_obj(facts)
@@ -335,6 +352,17 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
                     f"\n- **{title}** — **{price}** · {location} · "
                     f"[Open this listing]({listing['url']})"
                 )
+            if extraction_partial:
+                response_message += (
+                    "\n\nSome other property pages could not be checked because "
+                    "the search providers are temporarily unavailable."
+                )
+        elif extraction_partial:
+            response_message += (
+                "I couldn’t confirm an individual listing from the pages I could read. "
+                "Some other pages could not be checked because the search providers are "
+                "temporarily unavailable. Please try again shortly."
+            )
         elif extraction_failed:
             response_message += (
                 "I found property pages, but couldn’t read their details right now. "
