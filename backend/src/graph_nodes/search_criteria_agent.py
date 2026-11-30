@@ -61,17 +61,18 @@ class PropertyListingFactsResponse(BaseModel):
 
 # Criteria extraction uses function calling for consistent provider support.
 structured_llm = with_provider_fallback(
-    model.with_structured_output(SearchCriteriaObject, method="function_calling"),
+    model.with_structured_output(SearchCriteriaObject, method="json_mode"),
     fallback_model.with_structured_output(
         SearchCriteriaObject, method="function_calling"
     )
     if fallback_model
     else None,
     "search_criteria",
+    fallback_on_schema_error=True,
 )
 listing_details_llm = with_provider_fallback(
     model.with_structured_output(
-        PropertyListingFactsResponse, method="json_schema", strict=True
+        PropertyListingFactsResponse, method="json_mode"
     ),
     fallback_model.with_structured_output(
         PropertyListingFactsResponse, method="function_calling"
@@ -100,6 +101,11 @@ count; and furnished status. Copy each fact only when the source explicitly stat
 it. Do not infer building age from phrases like ready to move, do not conflate carpet,
 built-up, and plot area, and do not fill gaps. Use an empty string for a missing fact.
 Keep each value short. Preserve source_index exactly. Do not return titles or URLs.
+Return only JSON in this shape:
+{"listings":[{"source_index":0,"is_specific_listing":true,"exact_location":"",
+"bhk":"","floor":"","building_age":"","transaction_type":"","price":"",
+"contact_details":"","area":"","parking":"","balcony":"","terrace":"",
+"facing":"","bathrooms":"","furnishing":""}]}
 """
 PROPERTY_FACT_LENGTHS = {
     "exact_location": 500,
@@ -127,7 +133,13 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
     messages = [
         {
             "role": "system",
-            "content": SYSTEM_MESSAGE + "\nReturn only the criteria JSON object.",
+            "content": (
+                SYSTEM_MESSAGE
+                + "\nReturn only a JSON object with city, state, min_bedroom, "
+                "min_bathroom, min_price, and max_price. Use null for unknown values. "
+                'Example: {"city":null,"state":null,"min_bedroom":null,'
+                '"min_bathroom":null,"min_price":null,"max_price":null}.'
+            ),
         },
         {"role": "user", "content": f"Current Criteria: {json.dumps(current_criteria, indent=2)}"},
         {"role": "user", "content": f"User Query: {user_query}"},
