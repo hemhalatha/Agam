@@ -6,7 +6,7 @@ from typing import Any, Dict, List
 
 from dotenv import load_dotenv
 from langchain_core.messages import AIMessage, ToolMessage
-from langchain_core.pydantic_v1 import BaseModel, Field
+from langchain_core.pydantic_v1 import BaseModel
 
 from src.util.property_search import PropertySearchUnavailable, search_properties
 from src.util.state import State, update_search_criteria
@@ -34,26 +34,32 @@ class SearchCriteriaObject(BaseModel):
 class PropertyListingFacts(BaseModel):
     source_index: int
     is_specific_listing: bool
-    exact_location: str | None = Field(default=None, max_length=500)
-    bhk: str | None = Field(default=None, max_length=200)
-    floor: str | None = Field(default=None, max_length=200)
-    building_age: str | None = Field(default=None, max_length=200)
-    transaction_type: str | None = Field(default=None, max_length=80)
-    price: str | None = Field(default=None, max_length=300)
-    contact_details: str | None = Field(default=None, max_length=500)
-    area: str | None = Field(default=None, max_length=200)
-    parking: str | None = Field(default=None, max_length=200)
-    balcony: str | None = Field(default=None, max_length=200)
-    terrace: str | None = Field(default=None, max_length=200)
-    facing: str | None = Field(default=None, max_length=200)
-    bathrooms: str | None = Field(default=None, max_length=200)
-    furnishing: str | None = Field(default=None, max_length=200)
+    exact_location: str
+    bhk: str
+    floor: str
+    building_age: str
+    transaction_type: str
+    price: str
+    contact_details: str
+    area: str
+    parking: str
+    balcony: str
+    terrace: str
+    facing: str
+    bathrooms: str
+    furnishing: str
+
+    class Config:
+        extra = "forbid"
 
 
 class PropertyListingFactsResponse(BaseModel):
-    listings: List[PropertyListingFacts] = Field(default_factory=list)
+    listings: List[PropertyListingFacts]
 
-# Use function calling so both providers use the same structured-output path.
+    class Config:
+        extra = "forbid"
+
+# Criteria extraction uses function calling for consistent provider support.
 structured_llm = with_provider_fallback(
     model.with_structured_output(SearchCriteriaObject, method="function_calling"),
     fallback_model.with_structured_output(
@@ -65,7 +71,7 @@ structured_llm = with_provider_fallback(
 )
 listing_details_llm = with_provider_fallback(
     model.with_structured_output(
-        PropertyListingFactsResponse, method="function_calling"
+        PropertyListingFactsResponse, method="json_schema", strict=True
     ),
     fallback_model.with_structured_output(
         PropertyListingFactsResponse, method="function_calling"
@@ -73,6 +79,7 @@ listing_details_llm = with_provider_fallback(
     if fallback_model
     else None,
     "property_details",
+    fallback_on_schema_error=True,
 )
 
 SYSTEM_MESSAGE = Path(__file__).with_name("search_agent.md").read_text(encoding="utf-8")
@@ -91,9 +98,25 @@ floor; building age; rent or sale price and period; publicly shown phone/email/c
 area and its stated type/unit; parking; balcony; terrace; facing/direction; bathroom
 count; and furnished status. Copy each fact only when the source explicitly states
 it. Do not infer building age from phrases like ready to move, do not conflate carpet,
-built-up, and plot area, and do not fill gaps. Use null for missing facts. Keep each
-value short. Preserve source_index exactly. Do not return titles or URLs.
+built-up, and plot area, and do not fill gaps. Use an empty string for a missing fact.
+Keep each value short. Preserve source_index exactly. Do not return titles or URLs.
 """
+PROPERTY_FACT_LENGTHS = {
+    "exact_location": 500,
+    "bhk": 200,
+    "floor": 200,
+    "building_age": 200,
+    "transaction_type": 80,
+    "price": 300,
+    "contact_details": 500,
+    "area": 200,
+    "parking": 200,
+    "balcony": 200,
+    "terrace": 200,
+    "facing": 200,
+    "bathrooms": 200,
+    "furnishing": 200,
+}
 
 def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
     last_tool_call = state["messages"][-1].tool_calls[0]
@@ -201,14 +224,19 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
                     and 0 <= facts.source_index < len(results)
                     and facts.is_specific_listing is True
                 ):
-                    facts_by_index[facts.source_index] = facts.dict(
+                    fact_values = facts.dict(
                         exclude={"source_index", "is_specific_listing"}
                     )
+                    facts_by_index[facts.source_index] = {
+                        key: value[:PROPERTY_FACT_LENGTHS[key]]
+                        for key, value in fact_values.items()
+                    }
         except Exception as error:
             extraction_failed = True
             logger.warning(
-                "Property detail extraction failed; no unverified cards will be shown (error=%s).",
+                "Property detail extraction failed; no unverified cards will be shown (error=%s, status=%s).",
                 type(error).__name__,
+                getattr(error, "status_code", None),
             )
 
         property_results = []
@@ -244,7 +272,7 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
                 )
         elif extraction_failed:
             response_message += (
-                "I found pages, but couldn’t confirm which ones describe an individual home. "
+                "I found property pages, but couldn’t read their details right now. "
                 "Please try the search again shortly."
             )
         else:

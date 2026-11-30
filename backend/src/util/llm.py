@@ -113,6 +113,7 @@ def with_provider_fallback(
     primary: Runnable,
     fallback: Runnable | None,
     operation: str,
+    fallback_on_schema_error: bool = False,
 ) -> Runnable:
     """Run Groq first, switching to Gemini only for transient/quota failures."""
     if fallback is None:
@@ -130,6 +131,17 @@ def with_provider_fallback(
             return primary.invoke(input, config=config)
         except Exception as error:
             eligible, quota_limited, reason = _is_retryable_groq_failure(error)
+            status_code, _ = _error_details(error)
+            schema_error = (
+                status_code == 400 or isinstance(error, (TypeError, ValueError))
+            )
+            if not eligible and fallback_on_schema_error and schema_error:
+                logger.warning(
+                    "LLM fallback | operation=%s | provider=gemini | reason=schema_error | error=%s",
+                    operation,
+                    type(error).__name__,
+                )
+                return fallback.invoke(input, config=config)
             if not eligible:
                 raise
             if quota_limited:
@@ -154,6 +166,17 @@ def with_provider_fallback(
             return await primary.ainvoke(input, config=config)
         except Exception as error:
             eligible, quota_limited, reason = _is_retryable_groq_failure(error)
+            status_code, _ = _error_details(error)
+            schema_error = (
+                status_code == 400 or isinstance(error, (TypeError, ValueError))
+            )
+            if not eligible and fallback_on_schema_error and schema_error:
+                logger.warning(
+                    "LLM fallback | operation=%s | provider=gemini | reason=schema_error | error=%s",
+                    operation,
+                    type(error).__name__,
+                )
+                return await fallback.ainvoke(input, config=config)
             if not eligible:
                 raise
             if quota_limited:
