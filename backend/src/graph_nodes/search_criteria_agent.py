@@ -24,6 +24,7 @@ fallback_model = create_fallback_chat_model()
 
 class SearchCriteriaObject(BaseModel):
     locality: str | None = None
+    location_relation: str | None = None
     city: str | None = None
     state: str | None = None
     transaction_type: str | None = None
@@ -95,6 +96,12 @@ _LOCATION_QUERY = re.compile(
 _LOCATION_CLAUSE = re.compile(
     r"\bin\s+(?!same\b|my\b|this\b|that\b|the\b|a\b|an\b)(.+?)"
     r"(?=\s+(?:under|below|up to|upto|within|for|with|on|at|"
+    r"budget)\b|[,;.!?]|$)",
+    re.IGNORECASE,
+)
+_NEAR_LOCATION_CLAUSE = re.compile(
+    r"\b(?:near|nearby|around|close to|adjacent to|in the vicinity of)\s+"
+    r"(?!me\b)(.+?)(?=\s+(?:under|below|up to|upto|within|for|with|on|at|"
     r"budget)\b|[,;.!?]|$)",
     re.IGNORECASE,
 )
@@ -175,7 +182,9 @@ def _contains_location_phrase(source: str, target: str) -> bool:
 
 
 def _query_locality(user_query: str, city: str | None) -> str | None:
-    match = _LOCATION_CLAUSE.search(user_query)
+    match = _NEAR_LOCATION_CLAUSE.search(user_query) or _LOCATION_CLAUSE.search(
+        user_query
+    )
     if not match:
         return None
     place = match.group(1).strip()
@@ -243,7 +252,27 @@ def _listing_matches_criteria(
         return False
     locality = criteria.get("locality")
     if locality and not _contains_location_phrase(exact_location, str(locality)):
-        return False
+        if criteria.get("location_relation") != "near":
+            return False
+        proximity_context = _normalize_text(
+            " ".join(
+                (
+                    exact_location,
+                    title,
+                    result.get("content", ""),
+                    result.get("raw_content", ""),
+                )
+            )
+        )
+        target = re.escape(_normalize_text(str(locality)))
+        near_patterns = (
+            rf"\bnear\s+(?:to\s+)?{target}\b",
+            rf"\b(?:close to|around|adjacent to|in the vicinity of|vicinity of)\s+{target}\b",
+            rf"\bwithin\s+\d+(?:\.\d+)?\s*(?:km|kilometers?|miles?)\s+of\s+{target}\b",
+            rf"\b{target}\s+nearby\b",
+        )
+        if not any(re.search(pattern, proximity_context) for pattern in near_patterns):
+            return False
 
     city = criteria.get("city")
     if city and not _contains_location_phrase(
@@ -340,7 +369,8 @@ def _search_constraint_summary(criteria: Dict[str, Any]) -> str:
     constraints = []
     location = criteria.get("locality") or criteria.get("city") or criteria.get("state")
     if location:
-        constraints.append(f"in {location}")
+        relation = "near" if criteria.get("location_relation") == "near" else "in"
+        constraints.append(f"{relation} {location}")
     if criteria.get("min_bedroom") is not None:
         constraints.append(f"at least {criteria['min_bedroom']} bedrooms")
     if criteria.get("transaction_type"):
@@ -376,12 +406,14 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
             "role": "system",
             "content": (
                 SYSTEM_MESSAGE
-                + "\nReturn only a JSON object with locality, city, state, "
+                + "\nReturn only a JSON object with locality, location_relation, city, state, "
                 "transaction_type, min_bedroom, min_bathroom, min_price, and "
                 "max_price. Distinguish a neighborhood/locality from the city. "
+                "Set location_relation to near for near/around/close to requests, "
+                "otherwise exact when a locality is stated. "
                 "Convert lakh and crore amounts to rupees; transaction_type must "
                 "be sale or rent when stated. Use null for unknown values. "
-                'Example: {"locality":null,"city":null,"state":null,'
+                'Example: {"locality":null,"location_relation":null,"city":null,"state":null,'
                 '"transaction_type":null,"min_bedroom":null,"min_bathroom":null,'
                 '"min_price":null,"max_price":null}.'
             ),
@@ -426,12 +458,16 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
     elif re.search(r"\b(?:for rent|rent|lease|rental)\b", user_query, re.I):
         criteria_for_search["transaction_type"] = "rent"
         new_search_criteria["transaction_type"] = "rent"
+    near_location_requested = bool(_NEAR_LOCATION_CLAUSE.search(user_query))
     inferred_locality = _query_locality(
         user_query, criteria_for_search.get("city")
     )
     if inferred_locality:
         criteria_for_search["locality"] = inferred_locality
         new_search_criteria["locality"] = inferred_locality
+        location_relation = "near" if near_location_requested else "exact"
+        criteria_for_search["location_relation"] = location_relation
+        new_search_criteria["location_relation"] = location_relation
     has_search_location = bool(
         criteria_for_search.get("locality")
         or criteria_for_search.get("city")

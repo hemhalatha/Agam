@@ -56,6 +56,7 @@ def _build_search_query(user_query: str, criteria: Dict[str, Any]) -> str:
     details = []
     for key, label in (
         ("locality", "locality or neighborhood"),
+        ("location_relation", "location relation"),
         ("city", "city"),
         ("state", "state or region"),
         ("transaction_type", "transaction type"),
