@@ -29,7 +29,9 @@ def create_chat_model() -> ChatOpenAI:
         api_key=api_key,
         base_url=os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1"),
         timeout=float(os.getenv("GROQ_TIMEOUT_SECONDS", "30")),
-        max_retries=1,
+        # The provider wrapper owns retries/failover. SDK retries can honor long
+        # Retry-After values and delay the configured Gemini fallback.
+        max_retries=0,
     )
 
 

@@ -777,9 +777,13 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
                 if len(property_results) >= _MAX_VERIFIED_PROPERTY_RESULTS:
                     break
 
+        extraction_status = (
+            "failed" if extraction_failed else "partial" if extraction_partial else "ok"
+        )
         logger.info(
-            "Property search verification | retrieved=%s | individual_candidates=%s | matching_constraints=%s | rejected=%s",
+            "Property search verification | retrieved=%s | extraction_status=%s | individual_candidates=%s | matching_constraints=%s | rejected=%s",
             len(results),
+            extraction_status,
             specific_listing_count,
             len(property_results),
             dict(sorted(rejection_reasons.items())),
