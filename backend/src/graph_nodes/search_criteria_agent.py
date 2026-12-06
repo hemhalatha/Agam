@@ -240,6 +240,11 @@ def _extract_count(value: str, unit_pattern: str) -> int | None:
     return int(match.group(1)) if match else None
 
 
+def _explicit_count(value: str, unit_pattern: str) -> int | None:
+    match = re.search(rf"\b(\d+)[\s-]*(?:{unit_pattern})\b", value, re.IGNORECASE)
+    return int(match.group(1)) if match else None
+
+
 def _listing_matches_criteria(
     result: Dict[str, Any], details: Dict[str, str], criteria: Dict[str, Any]
 ) -> bool:
@@ -439,6 +444,30 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
         new_search_criteria = dict(current_criteria)
         extraction_failed = True
 
+    explicit_bedrooms = _explicit_count(user_query, r"bhk|bed(?:room)?s?")
+    if explicit_bedrooms is None:
+        new_search_criteria.pop("min_bedroom", None)
+    else:
+        new_search_criteria["min_bedroom"] = explicit_bedrooms
+
+    explicit_bathrooms = _explicit_count(user_query, r"bath(?:room)?s?")
+    if explicit_bathrooms is None:
+        new_search_criteria.pop("min_bathroom", None)
+        if explicit_bedrooms is not None:
+            # A fresh explicit bedroom request must not inherit an inferred bath filter.
+            new_search_criteria["min_bathroom"] = None
+    else:
+        new_search_criteria["min_bathroom"] = explicit_bathrooms
+
+    if (
+        new_search_criteria.get("min_price") is not None
+        and float(new_search_criteria["min_price"]) <= 0
+    ) or (
+        current_criteria.get("min_price") is not None
+        and float(current_criteria["min_price"]) <= 0
+    ):
+        new_search_criteria["min_price"] = None
+
     query_has_location = bool(_LOCATION_QUERY.search(user_query))
     if (
         query_has_location
@@ -458,6 +487,8 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
     elif re.search(r"\b(?:for rent|rent|lease|rental)\b", user_query, re.I):
         criteria_for_search["transaction_type"] = "rent"
         new_search_criteria["transaction_type"] = "rent"
+    else:
+        new_search_criteria.pop("transaction_type", None)
     near_location_requested = bool(_NEAR_LOCATION_CLAUSE.search(user_query))
     inferred_locality = _query_locality(
         user_query, criteria_for_search.get("city")
