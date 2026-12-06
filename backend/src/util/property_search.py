@@ -6,7 +6,13 @@ from urllib.parse import urlsplit
 
 from tavily import TavilyClient
 
-PROPERTY_SEARCH_CANDIDATE_LIMIT = 10
+PROPERTY_SEARCH_CANDIDATE_LIMIT = 20
+PROPERTY_SEARCH_PREFERRED_DOMAINS = (
+    "99acres.com",
+    "magicbricks.com",
+    "housing.com",
+    "nobroker.in",
+)
 
 
 class PropertySearchUnavailable(RuntimeError):
@@ -40,6 +46,9 @@ def search_properties(
             query=query,
             search_depth="advanced",
             max_results=PROPERTY_SEARCH_CANDIDATE_LIMIT,
+            country="india",
+            include_domains=PROPERTY_SEARCH_PREFERRED_DOMAINS,
+            include_domains_mode="prefer",
             include_answer=False,
             include_raw_content="markdown",
         )
