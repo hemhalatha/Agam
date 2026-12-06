@@ -25,11 +25,13 @@ fallback_model = create_fallback_chat_model()
 
 class SearchCriteriaObject(BaseModel):
     locality: str | None = None
+    localities: List[str] | None = None
     location_relation: str | None = None
     city: str | None = None
     state: str | None = None
     transaction_type: str | None = None
     min_bedroom: int | None = None
+    max_bedroom: int | None = None
     min_bathroom: int | None = None
     max_price: float | None = None
     min_price: float | None = None
@@ -97,13 +99,17 @@ _LOCATION_QUERY = re.compile(
 _LOCATION_CLAUSE = re.compile(
     r"\bin\s+(?!same\b|my\b|this\b|that\b|the\b|a\b|an\b)(.+?)"
     r"(?=\s+(?:under|below|up to|upto|within|for|with|on|at|"
-    r"budget)\b|[,;.!?]|$)",
+    r"budget)\b|[;.!?]|$)",
     re.IGNORECASE,
 )
 _NEAR_LOCATION_CLAUSE = re.compile(
     r"\b(?:near|nearby|around|close to|adjacent to|in the vicinity of)\s+"
     r"(?!me\b)(.+?)(?=\s+(?:under|below|up to|upto|within|for|with|on|at|"
-    r"budget)\b|[,;.!?]|$)",
+    r"budget)\b|[;.!?]|$)",
+    re.IGNORECASE,
+)
+_BEDROOM_RANGE = re.compile(
+    r"\b(\d+)\s*(?:-|–|to|or)\s*(\d+)\s*(?:bhk|bed(?:room)?s?)\b",
     re.IGNORECASE,
 )
 PROPERTY_FACTS_PROMPT = """Extract the listed facts about the individual property in each source.
@@ -182,23 +188,37 @@ def _contains_location_phrase(source: str, target: str) -> bool:
     return bool(normalized_target) and f" {normalized_target} " in normalized_source
 
 
-def _query_locality(user_query: str, city: str | None) -> str | None:
+def _query_localities(
+    user_query: str, city: str | None, state: str | None
+) -> list[str]:
     match = _NEAR_LOCATION_CLAUSE.search(user_query) or _LOCATION_CLAUSE.search(
         user_query
     )
     if not match:
-        return None
-    place = match.group(1).strip()
-    if city:
+        return []
+
+    place_text = match.group(1).strip()
+    place_parts = re.split(r"\s*,\s*|\s+(?:and|or)\s+", place_text, flags=re.I)
+    excluded_places = {
+        _normalize_text(value)
+        for value in (city, state)
+        if value
+    }
+    localities = []
+    for place in place_parts:
+        place = place.strip()
         normalized_place = _normalize_text(place)
-        normalized_city = _normalize_text(city)
-        if normalized_place == normalized_city:
-            return None
-        city_suffix = f" {normalized_city}"
-        if normalized_place.endswith(city_suffix):
-            city_words = len(normalized_city.split())
-            place = " ".join(place.split()[:-city_words]).strip()
-    return place or None
+        if not normalized_place or normalized_place in excluded_places:
+            continue
+        for broad_location in (city, state):
+            normalized_broad = _normalize_text(broad_location or "")
+            if normalized_broad and normalized_place.endswith(f" {normalized_broad}"):
+                broad_word_count = len(normalized_broad.split())
+                place = " ".join(place.split()[:-broad_word_count]).strip()
+                normalized_place = _normalize_text(place)
+        if normalized_place and normalized_place not in excluded_places:
+            localities.append(place)
+    return list(dict.fromkeys(localities))
 
 
 def _price_amounts_in_rupees(value: str) -> list[float]:
@@ -256,10 +276,8 @@ def _listing_matches_criteria(
     exact_location = details.get("exact_location", "").strip()
     if not exact_location:
         return "missing_exact_location"
-    locality = criteria.get("locality")
-    if locality and not _contains_location_phrase(exact_location, str(locality)):
-        if criteria.get("location_relation") != "near":
-            return "locality_mismatch"
+    localities = criteria.get("localities") or ([criteria["locality"]] if criteria.get("locality") else [])
+    if localities:
         proximity_context = _normalize_text(
             " ".join(
                 (
@@ -270,15 +288,31 @@ def _listing_matches_criteria(
                 )
             )
         )
-        target = re.escape(_normalize_text(str(locality)))
-        near_patterns = (
-            rf"\bnear\s+(?:to\s+)?{target}\b",
-            rf"\b(?:close to|around|adjacent to|in the vicinity of|vicinity of)\s+{target}\b",
-            rf"\bwithin\s+\d+(?:\.\d+)?\s*(?:km|kilometers?|miles?)\s+of\s+{target}\b",
-            rf"\b{target}\s+nearby\b",
-        )
-        if not any(re.search(pattern, proximity_context) for pattern in near_patterns):
-            return "no_source_evidence_for_nearby_location"
+        locality_matched = False
+        nearby_evidence_missing = False
+        for locality in localities:
+            if _contains_location_phrase(exact_location, str(locality)):
+                locality_matched = True
+                break
+            if criteria.get("location_relation") != "near":
+                continue
+
+            target = re.escape(_normalize_text(str(locality)))
+            near_patterns = (
+                rf"\bnear\s+(?:to\s+)?{target}\b",
+                rf"\b(?:close to|around|adjacent to|in the vicinity of|vicinity of)\s+{target}\b",
+                rf"\bwithin\s+\d+(?:\.\d+)?\s*(?:km|kilometers?|miles?)\s+of\s+{target}\b",
+                rf"\b{target}\s+nearby\b",
+            )
+            if any(re.search(pattern, proximity_context) for pattern in near_patterns):
+                locality_matched = True
+                break
+            nearby_evidence_missing = True
+
+        if not locality_matched:
+            if criteria.get("location_relation") == "near" and nearby_evidence_missing:
+                return "no_source_evidence_for_nearby_location"
+            return "locality_mismatch"
 
     city = criteria.get("city")
     if city and not _contains_location_phrase(
@@ -308,10 +342,15 @@ def _listing_matches_criteria(
             return "state_mismatch"
 
     minimum_bedrooms = criteria.get("min_bedroom")
-    if minimum_bedrooms is not None:
+    maximum_bedrooms = criteria.get("max_bedroom")
+    if minimum_bedrooms is not None or maximum_bedrooms is not None:
         bedrooms = _extract_count(details.get("bhk", ""), r"bhk|bed(?:room)?s?")
-        if bedrooms is None or bedrooms < int(minimum_bedrooms):
+        if bedrooms is None:
             return "bedroom_requirement_not_met"
+        if minimum_bedrooms is not None and bedrooms < int(minimum_bedrooms):
+            return "bedroom_requirement_not_met"
+        if maximum_bedrooms is not None and bedrooms > int(maximum_bedrooms):
+            return "bedroom_range_exceeded"
 
     minimum_bathrooms = criteria.get("min_bathroom")
     if minimum_bathrooms is not None:
@@ -373,12 +412,26 @@ def _is_individual_listing_candidate(result: Dict[str, Any], facts: Any) -> bool
 
 def _search_constraint_summary(criteria: Dict[str, Any]) -> str:
     constraints = []
-    location = criteria.get("locality") or criteria.get("city") or criteria.get("state")
+    localities = criteria.get("localities") or (
+        [criteria["locality"]] if criteria.get("locality") else []
+    )
+    location = " or ".join(str(value) for value in localities)
+    if not location:
+        location = criteria.get("city") or criteria.get("state")
     if location:
         relation = "near" if criteria.get("location_relation") == "near" else "in"
         constraints.append(f"{relation} {location}")
-    if criteria.get("min_bedroom") is not None:
+    if (
+        criteria.get("min_bedroom") is not None
+        and criteria.get("max_bedroom") is not None
+    ):
+        constraints.append(
+            f"{criteria['min_bedroom']}-{criteria['max_bedroom']} bedrooms"
+        )
+    elif criteria.get("min_bedroom") is not None:
         constraints.append(f"at least {criteria['min_bedroom']} bedrooms")
+    elif criteria.get("max_bedroom") is not None:
+        constraints.append(f"up to {criteria['max_bedroom']} bedrooms")
     if criteria.get("transaction_type"):
         constraints.append(f"for {criteria['transaction_type']}")
     if criteria.get("max_price") is not None:
@@ -386,6 +439,34 @@ def _search_constraint_summary(criteria: Dict[str, Any]) -> str:
     if criteria.get("min_price") is not None:
         constraints.append(f"from ₹{float(criteria['min_price']):,.0f}")
     return ", ".join(constraints)
+
+
+def _format_search_preferences(criteria: Dict[str, Any]) -> str:
+    preferences = []
+    localities = criteria.get("localities") or []
+    if localities:
+        label = "near" if criteria.get("location_relation") == "near" else "localities"
+        preferences.append(f"{label}: {' or '.join(str(value) for value in localities)}")
+    elif criteria.get("locality"):
+        preferences.append(f"locality: {criteria['locality']}")
+
+    for key in ("city", "state", "transaction_type"):
+        if criteria.get(key) is not None:
+            preferences.append(f"{key.replace('_', ' ')}: {criteria[key]}")
+
+    if criteria.get("min_bedroom") is not None and criteria.get("max_bedroom") is not None:
+        preferences.append(
+            f"bedrooms: {criteria['min_bedroom']}-{criteria['max_bedroom']}"
+        )
+    elif criteria.get("min_bedroom") is not None:
+        preferences.append(f"min bedroom: {criteria['min_bedroom']}")
+    elif criteria.get("max_bedroom") is not None:
+        preferences.append(f"max bedroom: {criteria['max_bedroom']}")
+
+    for key in ("min_bathroom", "min_price", "max_price"):
+        if criteria.get(key) is not None:
+            preferences.append(f"{key.replace('_', ' ')}: {criteria[key]}")
+    return ", ".join(preferences)
 
 
 def _compact_property_text(page_text: str, max_chars: int) -> str:
@@ -412,15 +493,19 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
             "role": "system",
             "content": (
                 SYSTEM_MESSAGE
-                + "\nReturn only a JSON object with locality, location_relation, city, state, "
-                "transaction_type, min_bedroom, min_bathroom, min_price, and "
+                + "\nReturn only a JSON object with locality, localities, location_relation, "
+                "city, state, transaction_type, min_bedroom, max_bedroom, "
+                "min_bathroom, min_price, and "
                 "max_price. Distinguish a neighborhood/locality from the city. "
+                "For requests like 2-3 BHK, set min_bedroom to 2 and max_bedroom to 3. "
+                "Capture every named nearby locality in localities. "
                 "Set location_relation to near for near/around/close to requests, "
                 "otherwise exact when a locality is stated. "
                 "Convert lakh and crore amounts to rupees; transaction_type must "
                 "be sale or rent when stated. Use null for unknown values. "
-                'Example: {"locality":null,"location_relation":null,"city":null,"state":null,'
-                '"transaction_type":null,"min_bedroom":null,"min_bathroom":null,'
+                'Example: {"locality":null,"localities":null,"location_relation":null,'
+                '"city":null,"state":null,"transaction_type":null,"min_bedroom":null,'
+                '"max_bedroom":null,"min_bathroom":null,'
                 '"min_price":null,"max_price":null}.'
             ),
         },
@@ -445,11 +530,17 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
         new_search_criteria = dict(current_criteria)
         extraction_failed = True
 
+    bedroom_range = _BEDROOM_RANGE.search(user_query)
     explicit_bedrooms = _explicit_count(user_query, r"bhk|bed(?:room)?s?")
-    if explicit_bedrooms is None:
+    if bedroom_range:
+        new_search_criteria["min_bedroom"] = int(bedroom_range.group(1))
+        new_search_criteria["max_bedroom"] = int(bedroom_range.group(2))
+    elif explicit_bedrooms is None:
         new_search_criteria.pop("min_bedroom", None)
+        new_search_criteria.pop("max_bedroom", None)
     else:
         new_search_criteria["min_bedroom"] = explicit_bedrooms
+        new_search_criteria["max_bedroom"] = None
 
     explicit_bathrooms = _explicit_count(user_query, r"bath(?:room)?s?")
     if explicit_bathrooms is None:
@@ -491,26 +582,29 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
     else:
         new_search_criteria.pop("transaction_type", None)
     near_location_requested = bool(_NEAR_LOCATION_CLAUSE.search(user_query))
-    inferred_locality = _query_locality(
-        user_query, criteria_for_search.get("city")
+    inferred_localities = _query_localities(
+        user_query,
+        criteria_for_search.get("city"),
+        criteria_for_search.get("state"),
     )
-    if inferred_locality:
-        criteria_for_search["locality"] = inferred_locality
-        new_search_criteria["locality"] = inferred_locality
+    if inferred_localities:
+        criteria_for_search["localities"] = inferred_localities
+        criteria_for_search["locality"] = inferred_localities[0]
+        new_search_criteria["localities"] = inferred_localities
+        new_search_criteria["locality"] = inferred_localities[0]
         location_relation = "near" if near_location_requested else "exact"
         criteria_for_search["location_relation"] = location_relation
         new_search_criteria["location_relation"] = location_relation
+    elif criteria_for_search.get("locality") and not criteria_for_search.get("localities"):
+        criteria_for_search["localities"] = [criteria_for_search["locality"]]
     has_search_location = bool(
         criteria_for_search.get("locality")
+        or criteria_for_search.get("localities")
         or criteria_for_search.get("city")
         or criteria_for_search.get("state")
     )
 
-    preferences = ", ".join(
-        f"{key.replace('_', ' ')}: {value}"
-        for key, value in new_search_criteria.items()
-        if value is not None
-    )
+    preferences = _format_search_preferences(new_search_criteria)
     try:
         if not has_search_location and not query_has_location:
             raise ValueError("A city or region is needed to search.")

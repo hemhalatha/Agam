@@ -9,9 +9,11 @@ class SearchCriteria(TypedDict):
     city: Optional[str]
     state: Optional[str]
     locality: Optional[str]
+    localities: Optional[list[str]]
     location_relation: Optional[str]
     transaction_type: Optional[str]
     min_bedroom: Optional[int]
+    max_bedroom: Optional[int]
     min_bathroom: Optional[int]
     max_price: Optional[float]
     min_price: Optional[float]
@@ -39,17 +41,25 @@ def update_search_criteria(
         result["state"] = new["state"]
         result.pop("city", None)
 
-    if "locality" in new:
+    if "localities" in new:
+        result["localities"] = new["localities"]
+        if new["localities"]:
+            result["locality"] = new.get("locality") or new["localities"][0]
+    elif "locality" in new:
         result["locality"] = new["locality"]
-        if "location_relation" in new:
-            result["location_relation"] = new["location_relation"]
+        result["localities"] = [new["locality"]] if new["locality"] else []
+    if "location_relation" in new:
+        result["location_relation"] = new["location_relation"]
     elif city_in_new or state_in_new:
-        result.pop("locality", None)
+        if "locality" not in new and "localities" not in new:
+            result.pop("locality", None)
+            result.pop("localities", None)
         result.pop("location_relation", None)
     
     # Merge the remaining criteria
     for key in [
         "min_bedroom",
+        "max_bedroom",
         "min_bathroom",
         "max_price",
         "min_price",

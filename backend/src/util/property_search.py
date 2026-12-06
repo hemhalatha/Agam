@@ -24,6 +24,7 @@ def search_properties(
         not criteria.get("city")
         and not criteria.get("state")
         and not criteria.get("locality")
+        and not criteria.get("localities")
         and not allow_query_location
     ):
         raise ValueError("A city or region is required to search for property listings.")
@@ -56,16 +57,22 @@ def _build_search_query(user_query: str, criteria: Dict[str, Any]) -> str:
     details = []
     for key, label in (
         ("locality", "locality or neighborhood"),
+        ("localities", "localities"),
         ("location_relation", "location relation"),
         ("city", "city"),
         ("state", "state or region"),
         ("transaction_type", "transaction type"),
         ("min_bedroom", "minimum bedrooms"),
+        ("max_bedroom", "maximum bedrooms"),
         ("min_bathroom", "minimum bathrooms"),
         ("min_price", "minimum price"),
         ("max_price", "maximum price"),
     ):
+        if key == "locality" and criteria.get("localities"):
+            continue
         value = criteria.get(key)
+        if isinstance(value, list):
+            value = ", ".join(str(item).strip() for item in value if str(item).strip())
         if value is not None and str(value).strip():
             details.append(f"{label} {str(value).strip()}")
 
