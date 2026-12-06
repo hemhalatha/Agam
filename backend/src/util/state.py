@@ -8,8 +8,10 @@ from langchain_core.messages import ToolMessage
 class SearchCriteria(TypedDict):
     city: Optional[str]
     state: Optional[str]
-    bedrooms: Optional[int]
-    bathrooms: Optional[int]
+    locality: Optional[str]
+    transaction_type: Optional[str]
+    min_bedroom: Optional[int]
+    min_bathroom: Optional[int]
     max_price: Optional[float]
     min_price: Optional[float]
 
@@ -35,9 +37,20 @@ def update_search_criteria(
     elif state_in_new:
         result["state"] = new["state"]
         result.pop("city", None)
+
+    if "locality" in new:
+        result["locality"] = new["locality"]
+    elif city_in_new or state_in_new:
+        result.pop("locality", None)
     
     # Merge the remaining criteria
-    for key in ["min_bedroom", "min_bathroom", "max_price", "min_price"]:
+    for key in [
+        "min_bedroom",
+        "min_bathroom",
+        "max_price",
+        "min_price",
+        "transaction_type",
+    ]:
         if key in new:
             result[key] = new[key]
     

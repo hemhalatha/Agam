@@ -6,6 +6,8 @@ from urllib.parse import urlsplit
 
 from tavily import TavilyClient
 
+PROPERTY_SEARCH_CANDIDATE_LIMIT = 10
+
 
 class PropertySearchUnavailable(RuntimeError):
     """Raised when live property search is not configured or fails."""
@@ -21,6 +23,7 @@ def search_properties(
     if (
         not criteria.get("city")
         and not criteria.get("state")
+        and not criteria.get("locality")
         and not allow_query_location
     ):
         raise ValueError("A city or region is required to search for property listings.")
@@ -35,7 +38,7 @@ def search_properties(
         response = search_client.search(
             query=query,
             search_depth="advanced",
-            max_results=5,
+            max_results=PROPERTY_SEARCH_CANDIDATE_LIMIT,
             include_answer=False,
             include_raw_content="markdown",
         )
@@ -52,8 +55,10 @@ def _build_search_query(user_query: str, criteria: Dict[str, Any]) -> str:
 
     details = []
     for key, label in (
+        ("locality", "locality or neighborhood"),
         ("city", "city"),
         ("state", "state or region"),
+        ("transaction_type", "transaction type"),
         ("min_bedroom", "minimum bedrooms"),
         ("min_bathroom", "minimum bathrooms"),
         ("min_price", "minimum price"),
@@ -111,6 +116,6 @@ def _normalize_results(response: Dict[str, Any]) -> List[Dict[str, Any]]:
                 "retrieved_at": retrieved_at,
             }
         )
-        if len(normalized) == 5:
+        if len(normalized) == PROPERTY_SEARCH_CANDIDATE_LIMIT:
             break
     return normalized
