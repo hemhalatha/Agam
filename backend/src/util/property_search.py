@@ -63,32 +63,48 @@ def _build_search_query(user_query: str, criteria: Dict[str, Any]) -> str:
     if not query:
         raise ValueError("A property search query is required.")
 
-    details = []
-    for key, label in (
-        ("locality", "locality or neighborhood"),
-        ("localities", "localities"),
-        ("location_relation", "location relation"),
-        ("city", "city"),
-        ("state", "state or region"),
-        ("transaction_type", "transaction type"),
-        ("min_bedroom", "minimum bedrooms"),
-        ("max_bedroom", "maximum bedrooms"),
-        ("min_bathroom", "minimum bathrooms"),
-        ("min_price", "minimum price"),
-        ("max_price", "maximum price"),
-    ):
-        if key == "locality" and criteria.get("localities"):
-            continue
-        value = criteria.get(key)
-        if isinstance(value, list):
-            value = ", ".join(str(item).strip() for item in value if str(item).strip())
-        if value is not None and str(value).strip():
-            details.append(f"{label} {str(value).strip()}")
+    search_terms = [query[:160]]
+    minimum_bedrooms = criteria.get("min_bedroom")
+    maximum_bedrooms = criteria.get("max_bedroom")
+    if minimum_bedrooms is not None and maximum_bedrooms is not None:
+        search_terms.append(f"{minimum_bedrooms} to {maximum_bedrooms} BHK")
+    elif minimum_bedrooms is not None:
+        search_terms.append(f"{minimum_bedrooms}+ BHK")
+    elif maximum_bedrooms is not None:
+        search_terms.append(f"up to {maximum_bedrooms} BHK")
 
-    search_query = f"{query[:250]} property home real estate listings"
-    if details:
-        search_query += " " + " ".join(details)
-    return search_query[:400]
+    localities = criteria.get("localities") or []
+    if not localities and criteria.get("locality"):
+        localities = [criteria["locality"]]
+    if localities:
+        relation = "near" if criteria.get("location_relation") == "near" else "in"
+        search_terms.append(f"{relation} {' or '.join(str(value) for value in localities)}")
+    if criteria.get("city"):
+        search_terms.append(str(criteria["city"]))
+    if criteria.get("state"):
+        search_terms.append(str(criteria["state"]))
+
+    transaction_type = criteria.get("transaction_type")
+    if transaction_type == "sale":
+        search_terms.append("for sale")
+    elif transaction_type == "rent":
+        search_terms.append("for rent")
+
+    for key, prefix in (("max_price", "up to"), ("min_price", "from")):
+        amount = criteria.get(key)
+        if amount is None:
+            continue
+        amount = float(amount)
+        if amount >= 10_000_000:
+            formatted_amount = f"₹{amount / 10_000_000:g} crore"
+        elif amount >= 100_000:
+            formatted_amount = f"₹{amount / 100_000:g} lakh"
+        else:
+            formatted_amount = f"₹{amount:,.0f}"
+        search_terms.append(f"{prefix} {formatted_amount}")
+
+    search_terms.append("individual home listing")
+    return re.sub(r"\s+", " ", " ".join(search_terms)).strip()[:400]
 
 
 def _normalize_results(response: Dict[str, Any]) -> List[Dict[str, Any]]:
