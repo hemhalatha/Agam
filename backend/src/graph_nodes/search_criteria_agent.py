@@ -1,6 +1,7 @@
 import json
 import logging
 import re
+from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -247,18 +248,18 @@ def _explicit_count(value: str, unit_pattern: str) -> int | None:
 
 def _listing_matches_criteria(
     result: Dict[str, Any], details: Dict[str, str], criteria: Dict[str, Any]
-) -> bool:
+) -> str | None:
     title = result.get("title", "")
     if _CATEGORY_PAGE_TITLE.search(title):
-        return False
+        return "category_page"
 
     exact_location = details.get("exact_location", "").strip()
     if not exact_location:
-        return False
+        return "missing_exact_location"
     locality = criteria.get("locality")
     if locality and not _contains_location_phrase(exact_location, str(locality)):
         if criteria.get("location_relation") != "near":
-            return False
+            return "locality_mismatch"
         proximity_context = _normalize_text(
             " ".join(
                 (
@@ -277,7 +278,7 @@ def _listing_matches_criteria(
             rf"\b{target}\s+nearby\b",
         )
         if not any(re.search(pattern, proximity_context) for pattern in near_patterns):
-            return False
+            return "no_source_evidence_for_nearby_location"
 
     city = criteria.get("city")
     if city and not _contains_location_phrase(
@@ -291,7 +292,7 @@ def _listing_matches_criteria(
         ),
         str(city),
     ):
-        return False
+        return "city_mismatch"
     elif not city and criteria.get("state"):
         if not _contains_location_phrase(
             " ".join(
@@ -304,13 +305,13 @@ def _listing_matches_criteria(
             ),
             str(criteria["state"]),
         ):
-            return False
+            return "state_mismatch"
 
     minimum_bedrooms = criteria.get("min_bedroom")
     if minimum_bedrooms is not None:
         bedrooms = _extract_count(details.get("bhk", ""), r"bhk|bed(?:room)?s?")
         if bedrooms is None or bedrooms < int(minimum_bedrooms):
-            return False
+            return "bedroom_requirement_not_met"
 
     minimum_bathrooms = criteria.get("min_bathroom")
     if minimum_bathrooms is not None:
@@ -318,7 +319,7 @@ def _listing_matches_criteria(
             details.get("bathrooms", ""), r"bath(?:room)?s?"
         )
         if bathrooms is None or bathrooms < int(minimum_bathrooms):
-            return False
+            return "bathroom_requirement_not_met"
 
     transaction_type = str(criteria.get("transaction_type") or "").casefold()
     if transaction_type:
@@ -326,24 +327,24 @@ def _listing_matches_criteria(
         if transaction_type == "sale" and not any(
             term in actual_transaction for term in ("sale", "sell", "purchase", "buy")
         ):
-            return False
+            return "transaction_type_mismatch"
         if transaction_type == "rent" and not any(
             term in actual_transaction for term in ("rent", "lease", "rental")
         ):
-            return False
+            return "transaction_type_mismatch"
 
     minimum_price = criteria.get("min_price")
     maximum_price = criteria.get("max_price")
     if minimum_price is not None or maximum_price is not None:
         amounts = _price_amounts_in_rupees(details.get("price", ""))
         if not amounts:
-            return False
+            return "price_missing_or_unparseable"
         if minimum_price is not None and min(amounts) < float(minimum_price):
-            return False
+            return "below_minimum_price"
         if maximum_price is not None and max(amounts) > float(maximum_price):
-            return False
+            return "above_maximum_price"
 
-    return True
+    return None
 
 
 def _is_individual_listing_candidate(result: Dict[str, Any], facts: Any) -> bool:
@@ -657,12 +658,17 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
             )
 
         property_results = []
+        rejection_reasons: Counter[str] = Counter()
         if not extraction_failed:
             for index, result in enumerate(results):
                 details = facts_by_index.get(index)
                 if details is None:
                     continue
-                if not _listing_matches_criteria(result, details, criteria_for_search):
+                rejection_reason = _listing_matches_criteria(
+                    result, details, criteria_for_search
+                )
+                if rejection_reason:
+                    rejection_reasons[rejection_reason] += 1
                     continue
                 details["source_coverage"] = "full" if result["raw_content"] else "snippet"
                 property_results.append(
@@ -678,10 +684,11 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
                     break
 
         logger.info(
-            "Property search verification | retrieved=%s | individual_candidates=%s | matching_constraints=%s",
+            "Property search verification | retrieved=%s | individual_candidates=%s | matching_constraints=%s | rejected=%s",
             len(results),
             specific_listing_count,
             len(property_results),
+            dict(sorted(rejection_reasons.items())),
         )
 
         if property_results:
