@@ -176,6 +176,7 @@ _INDIVIDUAL_PROPERTY_TITLE = re.compile(
     re.IGNORECASE,
 )
 _MAX_VERIFIED_PROPERTY_RESULTS = 5
+_NON_LOCALITY_NAMES = {"india", "bharat"}
 
 
 def _normalize_text(value: str) -> str:
@@ -208,7 +209,11 @@ def _query_localities(
     for place in place_parts:
         place = place.strip()
         normalized_place = _normalize_text(place)
-        if not normalized_place or normalized_place in excluded_places:
+        if (
+            not normalized_place
+            or normalized_place in excluded_places
+            or normalized_place in _NON_LOCALITY_NAMES
+        ):
             continue
         for broad_location in (city, state):
             normalized_broad = _normalize_text(broad_location or "")
@@ -216,9 +221,40 @@ def _query_localities(
                 broad_word_count = len(normalized_broad.split())
                 place = " ".join(place.split()[:-broad_word_count]).strip()
                 normalized_place = _normalize_text(place)
-        if normalized_place and normalized_place not in excluded_places:
+        if (
+            normalized_place
+            and normalized_place not in excluded_places
+            and normalized_place not in _NON_LOCALITY_NAMES
+        ):
             localities.append(place)
     return list(dict.fromkeys(localities))
+
+
+def _sanitize_search_localities(criteria: Dict[str, Any]) -> None:
+    candidates = list(criteria.get("localities") or [])
+    if criteria.get("locality"):
+        candidates.append(criteria["locality"])
+
+    city = _normalize_text(str(criteria.get("city") or ""))
+    state = _normalize_text(str(criteria.get("state") or ""))
+    localities = []
+    for value in candidates:
+        if not isinstance(value, str) or not value.strip():
+            continue
+        locality = value.strip()
+        normalized = _normalize_text(locality)
+        if normalized in _NON_LOCALITY_NAMES or normalized in {city, state}:
+            continue
+        if normalized not in {_normalize_text(item) for item in localities}:
+            localities.append(locality)
+
+    if localities:
+        criteria["localities"] = localities
+        criteria["locality"] = localities[0]
+    else:
+        criteria.pop("localities", None)
+        if criteria.get("locality"):
+            criteria.pop("locality", None)
 
 
 def _price_amounts_in_rupees(value: str) -> list[float]:
@@ -386,7 +422,63 @@ def _listing_matches_criteria(
     return None
 
 
-def _is_individual_listing_candidate(result: Dict[str, Any], facts: Any) -> bool:
+def _source_listing_price(source_text: str) -> str:
+    price_match = _PRICE_WITH_UNIT.search(source_text)
+    if price_match:
+        return price_match.group(0).strip()
+
+    for amount_match in _CURRENCY_AMOUNT.finditer(source_text):
+        surrounding_text = source_text[max(0, amount_match.start() - 12):amount_match.end() + 20]
+        if re.search(r"(?:/|per\s+)(?:sq\.?\s*ft|square\s+feet)", surrounding_text, re.I):
+            continue
+        return amount_match.group(0).strip()
+    return ""
+
+
+def _backfill_listing_facts(
+    result: Dict[str, Any], details: Dict[str, str], criteria: Dict[str, Any]
+) -> Dict[str, str]:
+    """Recover filter facts explicitly present in the retrieved source text."""
+    recovered = dict(details)
+    source_text = " ".join(
+        (
+            result.get("title", ""),
+            result.get("content", ""),
+            result.get("raw_content", ""),
+        )
+    )
+    if not recovered.get("bhk"):
+        bedroom_match = re.search(
+            r"\b\d{1,2}\s*(?:[-–]\s*\d{1,2}\s*)?(?:bhk|bedrooms?)\b",
+            source_text,
+            re.I,
+        )
+        if bedroom_match:
+            recovered["bhk"] = bedroom_match.group(0)
+
+    if not recovered.get("exact_location"):
+        candidates = criteria.get("localities") or (
+            [criteria["locality"]] if criteria.get("locality") else []
+        )
+        for locality in candidates:
+            if _contains_location_phrase(source_text, str(locality)):
+                recovered["exact_location"] = str(locality)
+                break
+
+    if not recovered.get("transaction_type"):
+        if re.search(r"\b(?:for sale|resale|sale|sell|purchase)\b", source_text, re.I):
+            recovered["transaction_type"] = "sale"
+        elif re.search(r"\b(?:for rent|rental|rent|lease)\b", source_text, re.I):
+            recovered["transaction_type"] = "rent"
+
+    if not recovered.get("price"):
+        recovered["price"] = _source_listing_price(source_text)
+    return recovered
+
+
+def _is_individual_listing_candidate(
+    result: Dict[str, Any], facts: Any, details: Dict[str, str]
+) -> bool:
     if facts.is_specific_listing:
         return True
 
@@ -394,18 +486,13 @@ def _is_individual_listing_candidate(result: Dict[str, Any], facts: Any) -> bool
     if _CATEGORY_PAGE_TITLE.search(title):
         return False
 
-    title_and_snippet = " ".join((title, result.get("content", "")))
-    has_specific_property_type = bool(
-        _INDIVIDUAL_PROPERTY_TITLE.search(title_and_snippet)
+    source_text = " ".join(
+        (title, result.get("content", ""), result.get("raw_content", ""))
     )
+    has_specific_property_type = bool(_INDIVIDUAL_PROPERTY_TITLE.search(source_text))
     has_core_listing_facts = all(
-        str(value or "").strip()
-        for value in (
-            facts.exact_location,
-            facts.bhk,
-            facts.transaction_type,
-            facts.price,
-        )
+        str(details.get(key) or "").strip()
+        for key in ("bhk", "transaction_type", "price")
     )
     return has_specific_property_type and has_core_listing_facts
 
@@ -597,6 +684,8 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
         new_search_criteria["location_relation"] = location_relation
     elif criteria_for_search.get("locality") and not criteria_for_search.get("localities"):
         criteria_for_search["localities"] = [criteria_for_search["locality"]]
+    _sanitize_search_localities(criteria_for_search)
+    _sanitize_search_localities(new_search_criteria)
     has_search_location = bool(
         criteria_for_search.get("locality")
         or criteria_for_search.get("localities")
@@ -637,6 +726,7 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
         ]
         facts_by_index = {}
         specific_listing_count = 0
+        candidate_rejections: Counter[str] = Counter()
         extraction_failed = False
         extraction_partial = False
         try:
@@ -733,11 +823,22 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
                     and 0 <= facts.source_index < len(results)
                 ):
                     source_result = results[facts.source_index]
-                    if not _is_individual_listing_candidate(source_result, facts):
-                        continue
                     fact_values = facts.dict(
                         exclude={"source_index", "is_specific_listing"}
                     )
+                    fact_values = _backfill_listing_facts(
+                        source_result, fact_values, criteria_for_search
+                    )
+                    if not _is_individual_listing_candidate(
+                        source_result, facts, fact_values
+                    ):
+                        reason = (
+                            "category_page"
+                            if _CATEGORY_PAGE_TITLE.search(source_result["title"])
+                            else "insufficient_source_listing_facts"
+                        )
+                        candidate_rejections[reason] += 1
+                        continue
                     facts_by_index[facts.source_index] = {
                         key: value[:PROPERTY_FACT_LENGTHS[key]]
                         for key, value in fact_values.items()
@@ -781,10 +882,11 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
             "failed" if extraction_failed else "partial" if extraction_partial else "ok"
         )
         logger.info(
-            "Property search verification | retrieved=%s | extraction_status=%s | individual_candidates=%s | matching_constraints=%s | rejected=%s",
+            "Property search verification | retrieved=%s | extraction_status=%s | individual_candidates=%s | candidate_rejected=%s | matching_constraints=%s | rejected=%s",
             len(results),
             extraction_status,
             specific_listing_count,
+            dict(sorted(candidate_rejections.items())),
             len(property_results),
             dict(sorted(rejection_reasons.items())),
         )
