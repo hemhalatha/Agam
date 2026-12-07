@@ -122,9 +122,12 @@ exact address/locality; BHK/bedroom count;
 floor; building age; rent or sale price and period; publicly shown phone/email/contact;
 area and its stated type/unit; parking; balcony; terrace; facing/direction; bathroom
 count; and furnished status. Copy each fact only when the source explicitly states
-it. Do not infer building age from phrases like ready to move, do not conflate carpet,
-built-up, and plot area, and do not fill gaps. Use an empty string for a missing fact.
-Keep each value short. Preserve source_index exactly. Do not return titles or URLs.
+it. For area, preserve the exact number and unit. Keep carpet, built-up, super built-up,
+and plot area labeled separately; never substitute plot area for the home's built-up
+or carpet area, combine digits, or use area data from similar properties. Do not infer
+building age from phrases like ready to move or fill gaps. Use an empty string for a
+missing fact. Keep each value short. Preserve source_index exactly. Do not return
+titles or URLs.
 Return only JSON in this shape:
 {"listings":[{"source_index":0,"is_specific_listing":true,"exact_location":"",
 "bhk":"","floor":"","building_age":"","transaction_type":"","price":"",
@@ -187,6 +190,13 @@ def _contains_location_phrase(source: str, target: str) -> bool:
     normalized_source = f" {_normalize_text(source)} "
     normalized_target = _normalize_text(target)
     return bool(normalized_target) and f" {normalized_target} " in normalized_source
+
+
+def _listing_source_text(result: Dict[str, Any]) -> str:
+    parts = [result.get("title", ""), result.get("content", "")]
+    if result.get("direct_extracted"):
+        parts.append(result.get("raw_content", ""))
+    return " ".join(part for part in parts if isinstance(part, str))
 
 
 def _query_localities(
@@ -315,14 +325,7 @@ def _listing_matches_criteria(
     localities = criteria.get("localities") or ([criteria["locality"]] if criteria.get("locality") else [])
     if localities:
         proximity_context = _normalize_text(
-            " ".join(
-                (
-                    exact_location,
-                    title,
-                    result.get("content", ""),
-                    result.get("raw_content", ""),
-                )
-            )
+            " ".join((exact_location, _listing_source_text(result)))
         )
         locality_matched = False
         nearby_evidence_missing = False
@@ -352,27 +355,12 @@ def _listing_matches_criteria(
 
     city = criteria.get("city")
     if city and not _contains_location_phrase(
-        " ".join(
-            (
-                exact_location,
-                title,
-                result.get("content", ""),
-                result.get("raw_content", ""),
-            )
-        ),
-        str(city),
+        " ".join((exact_location, _listing_source_text(result))), str(city)
     ):
         return "city_mismatch"
     elif not city and criteria.get("state"):
         if not _contains_location_phrase(
-            " ".join(
-                (
-                    exact_location,
-                    title,
-                    result.get("content", ""),
-                    result.get("raw_content", ""),
-                )
-            ),
+            " ".join((exact_location, _listing_source_text(result))),
             str(criteria["state"]),
         ):
             return "state_mismatch"
@@ -435,14 +423,89 @@ def _source_listing_price(source_text: str) -> str:
     return ""
 
 
+def _area_details_from_source(source_text: str) -> str:
+    measurement_pattern = re.compile(
+        r"(?P<amount>[\d,]+(?:\.\d+)?)\s*(?P<unit>sq\.?\s*(?:ft|feet|m|meters?)|"
+        r"sqft|square\s+(?:feet|meters?))\b",
+        re.I,
+    )
+    specific_label_pattern = re.compile(
+        r"\b(?P<label>super[\s-]*built[\s-]*up|carpet|built[\s-]*up|plot|land)"
+        r"(?:\s+area)?\b",
+        re.I,
+    )
+    generic_label_pattern = re.compile(r"\barea\b", re.I)
+    priority = {
+        "carpet": 0,
+        "built-up": 1,
+        "super built-up": 2,
+        "area": 3,
+        "plot": 4,
+        "land": 5,
+    }
+    measurements = []
+    for measurement in measurement_pattern.finditer(source_text):
+        preceding = source_text[max(0, measurement.start() - 12):measurement.start()]
+        following = source_text[measurement.end():measurement.end() + 16]
+        if re.search(r"(?:₹|rs\.?|inr)\s*$", preceding, re.I) or re.match(
+            r"\s*(?:/|per\s*)", following, re.I
+        ):
+            continue
+
+        start = max(0, measurement.start() - 55)
+        end = min(len(source_text), measurement.end() + 35)
+        context_start = source_text[start:measurement.start()]
+        context_end = source_text[measurement.end():end]
+        nearby_labels = []
+        for label_match in specific_label_pattern.finditer(context_start):
+            distance = len(context_start) - label_match.end()
+            nearby_labels.append((distance, label_match.group("label")))
+        for label_match in specific_label_pattern.finditer(context_end):
+            nearby_labels.append((label_match.start(), label_match.group("label")))
+
+        if nearby_labels:
+            _, raw_label = min(nearby_labels, key=lambda item: item[0])
+            normalized_label = re.sub(r"[\s-]+", " ", raw_label.casefold()).strip()
+            if normalized_label == "land":
+                label = "land"
+            elif normalized_label == "plot":
+                label = "plot"
+            elif normalized_label == "carpet":
+                label = "carpet"
+            elif normalized_label.startswith("super"):
+                label = "super built-up"
+            else:
+                label = "built-up"
+        elif generic_label_pattern.search(context_start + context_end):
+            label = "area"
+        else:
+            label = "area"
+
+        amount = f"{measurement.group('amount')} {measurement.group('unit').strip()}"
+        measurements.append((priority.get(label, 9), label, amount))
+
+    if not measurements:
+        return ""
+    measurements.sort(key=lambda item: item[0])
+    unique = []
+    seen = set()
+    for _, label, amount in measurements:
+        normalized = (label, _normalize_text(amount))
+        if normalized in seen:
+            continue
+        seen.add(normalized)
+        suffix = " area" if label != "area" else ""
+        unique.append(f"{amount} ({label}{suffix})")
+    return "; ".join(unique)
+
+
 def _backfill_listing_facts(
     result: Dict[str, Any], details: Dict[str, str], criteria: Dict[str, Any]
 ) -> Dict[str, str]:
     """Recover filter facts explicitly present in the retrieved source text."""
     recovered = dict(details)
-    # Core fallback facts come only from this result's title/snippet. Full page
-    # text may include recommended homes with different prices and BHK counts.
-    source_text = " ".join((result.get("title", ""), result.get("content", "")))
+    # Generic search page text can contain measurements from neighboring listings.
+    source_text = _listing_source_text(result)
     if not recovered.get("bhk"):
         bedroom_match = re.search(
             r"\b\d{1,2}\s*(?:[-–]\s*\d{1,2}\s*)?(?:bhk|bedrooms?)\b",
@@ -473,15 +536,6 @@ def _backfill_listing_facts(
         bathroom_match = re.search(r"\b\d{1,2}\s*bathrooms?\b", source_text, re.I)
         if bathroom_match:
             recovered["bathrooms"] = bathroom_match.group(0)
-    if not recovered.get("area"):
-        area_match = re.search(
-            r"\b[\d,]+(?:\.\d+)?\s*(?:sq\.?\s*(?:ft|feet|m|meter|meters)|"
-            r"square\s+(?:feet|meters?))\b",
-            source_text,
-            re.I,
-        )
-        if area_match:
-            recovered["area"] = area_match.group(0)
     if not recovered.get("floor"):
         floor_match = re.search(
             r"\b(?:ground|\d{1,2}(?:st|nd|rd|th)?)\s+floor\b", source_text, re.I
@@ -502,6 +556,12 @@ def _backfill_listing_facts(
         )
         if furnishing_match:
             recovered["furnishing"] = furnishing_match.group(0)
+    if result.get("direct_extracted"):
+        recovered["area"] = _area_details_from_source(result.get("raw_content", ""))
+    else:
+        # Search snippets and generic page text are not reliable enough to
+        # distinguish this home's carpet/built-up area from a plot or neighbor.
+        recovered["area"] = ""
     return recovered
 
 
@@ -515,7 +575,7 @@ def _is_individual_listing_candidate(
     if _CATEGORY_PAGE_TITLE.search(title):
         return False
 
-    source_text = " ".join((title, result.get("content", "")))
+    source_text = _listing_source_text(result)
     has_specific_property_type = bool(_INDIVIDUAL_PROPERTY_TITLE.search(source_text))
     has_core_listing_facts = all(
         str(details.get(key) or "").strip()
@@ -745,7 +805,11 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
                 "source_index": index,
                 "title": result["title"],
                 "page_text": _compact_property_text(
-                    (result["raw_content"] or result["content"])[:8000],
+                    (
+                        result["raw_content"]
+                        if result.get("direct_extracted")
+                        else result["content"]
+                    )[:8000],
                     2000,
                 ),
             }

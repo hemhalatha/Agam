@@ -1,3 +1,4 @@
+import logging
 import os
 import re
 from datetime import datetime, timezone
@@ -13,6 +14,7 @@ PROPERTY_SEARCH_PREFERRED_DOMAINS = (
     "housing.com",
     "nobroker.in",
 )
+logger = logging.getLogger(__name__)
 
 
 class PropertySearchUnavailable(RuntimeError):
@@ -45,17 +47,163 @@ def search_properties(
         response = search_client.search(
             query=query,
             search_depth="advanced",
-            max_results=PROPERTY_SEARCH_CANDIDATE_LIMIT,
+            max_results=10,
             country="india",
             include_domains=PROPERTY_SEARCH_PREFERRED_DOMAINS,
             include_domains_mode="prefer",
             include_answer=False,
-            include_raw_content="markdown",
         )
+        results = _normalize_results(response)
+        if len(results) < PROPERTY_SEARCH_CANDIDATE_LIMIT:
+            alternate_query = _build_alternate_search_query(user_query, criteria)
+            if alternate_query and alternate_query != query:
+                try:
+                    alternate_response = search_client.search(
+                        query=alternate_query,
+                        search_depth="advanced",
+                        max_results=10,
+                        country="india",
+                        include_domains=PROPERTY_SEARCH_PREFERRED_DOMAINS,
+                        include_domains_mode="prefer",
+                        include_answer=False,
+                    )
+                    results = _merge_results(
+                        results, _normalize_results(alternate_response)
+                    )
+                except Exception as error:
+                    logger.warning(
+                        "Alternate property search failed; keeping primary results (error=%s).",
+                        type(error).__name__,
+                    )
     except Exception as error:
         raise PropertySearchUnavailable("The property search provider is unavailable.") from error
 
-    return _normalize_results(response)
+    return _extract_listing_pages(search_client, results)
+
+
+def _alternate_location_terms(criteria: Dict[str, Any]) -> List[str]:
+    locations = criteria.get("localities") or []
+    if not locations and criteria.get("locality"):
+        locations = [criteria["locality"]]
+    return [str(location).strip() for location in locations if str(location).strip()]
+
+
+def _build_alternate_search_query(user_query: str, criteria: Dict[str, Any]) -> str:
+    """Use a broader listing-oriented query when the first search is sparse."""
+    terms = []
+    minimum_bedrooms = criteria.get("min_bedroom")
+    maximum_bedrooms = criteria.get("max_bedroom")
+    if minimum_bedrooms is not None and maximum_bedrooms is not None:
+        terms.append(f"{minimum_bedrooms} to {maximum_bedrooms} BHK")
+    elif minimum_bedrooms is not None:
+        terms.append(f"{minimum_bedrooms}+ BHK")
+    elif maximum_bedrooms is not None:
+        terms.append(f"up to {maximum_bedrooms} BHK")
+
+    query_text = user_query.casefold()
+    if "villa" in query_text:
+        terms.append("villa")
+    elif "apartment" in query_text or "flat" in query_text:
+        terms.append("flat apartment")
+    else:
+        terms.append("independent house home")
+
+    transaction = criteria.get("transaction_type")
+    if transaction == "sale":
+        terms.append("sale resale")
+    elif transaction == "rent":
+        terms.append("rent lease")
+
+    locations = _alternate_location_terms(criteria)
+    if locations:
+        relation = "near" if criteria.get("location_relation") == "near" else "in"
+        terms.append(f"{relation} " + " or ".join(locations))
+    for key in ("city", "state"):
+        if criteria.get(key):
+            terms.append(str(criteria[key]))
+    terms.append("property listing")
+    return re.sub(r"\s+", " ", " ".join(terms)).strip()[:400]
+
+
+def _merge_results(
+    first: List[Dict[str, Any]], second: List[Dict[str, Any]]
+) -> List[Dict[str, Any]]:
+    merged = []
+    seen_urls = set()
+    for result in [*first, *second]:
+        url = result["url"]
+        if url in seen_urls:
+            continue
+        seen_urls.add(url)
+        merged.append(result)
+        if len(merged) >= PROPERTY_SEARCH_CANDIDATE_LIMIT:
+            break
+    return merged
+
+
+def _is_preferred_listing_url(url: str) -> bool:
+    try:
+        hostname = (urlsplit(url).hostname or "").casefold()
+    except ValueError:
+        return False
+    return any(
+        hostname == domain or hostname.endswith(f".{domain}")
+        for domain in PROPERTY_SEARCH_PREFERRED_DOMAINS
+    )
+
+
+def _extract_listing_pages(
+    client: Any, results: List[Dict[str, Any]]
+) -> List[Dict[str, Any]]:
+    urls = [
+        result["url"]
+        for result in results
+        if _is_preferred_listing_url(result["url"])
+    ][:10]
+    if not urls or not hasattr(client, "extract"):
+        return results
+
+    extraction_query = (
+        "For the single property on this exact page, extract its asking price, exact "
+        "locality, BHK, and area measurements. Keep carpet, built-up, super built-up, "
+        "and plot areas separate and preserve their labels. Ignore similar or "
+        "recommended properties."
+    )
+    try:
+        response = client.extract(
+            urls=urls,
+            extract_depth="advanced",
+            query=extraction_query,
+            chunks_per_source=5,
+            timeout=15,
+        )
+    except Exception as error:
+        logger.warning(
+            "Direct listing extraction unavailable; using search snippets (error=%s).",
+            type(error).__name__,
+        )
+        return results
+
+    extraction_results = response.get("results", []) if isinstance(response, dict) else []
+    extracted_by_url = {
+        item.get("url"): item.get("raw_content", "")
+        for item in extraction_results
+        if isinstance(item, dict)
+        and isinstance(item.get("url"), str)
+        and isinstance(item.get("raw_content"), str)
+        and item.get("raw_content", "").strip()
+    }
+    logger.info(
+        "Direct property page extraction | attempted=%s | extracted=%s",
+        len(urls),
+        len(extracted_by_url),
+    )
+    for result in results:
+        extracted_text = extracted_by_url.get(result["url"])
+        if extracted_text:
+            result["raw_content"] = extracted_text[:8000]
+            result["direct_extracted"] = True
+    return results
 
 
 def _build_search_query(user_query: str, criteria: Dict[str, Any]) -> str:
@@ -145,6 +293,7 @@ def _normalize_results(response: Dict[str, Any]) -> List[Dict[str, Any]]:
                     if isinstance(result.get("raw_content"), str)
                     else ""
                 ),
+                "direct_extracted": False,
                 "score": result.get("score"),
                 "retrieved_at": retrieved_at,
             }
