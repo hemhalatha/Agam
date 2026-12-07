@@ -440,13 +440,9 @@ def _backfill_listing_facts(
 ) -> Dict[str, str]:
     """Recover filter facts explicitly present in the retrieved source text."""
     recovered = dict(details)
-    source_text = " ".join(
-        (
-            result.get("title", ""),
-            result.get("content", ""),
-            result.get("raw_content", ""),
-        )
-    )
+    # Core fallback facts come only from this result's title/snippet. Full page
+    # text may include recommended homes with different prices and BHK counts.
+    source_text = " ".join((result.get("title", ""), result.get("content", "")))
     if not recovered.get("bhk"):
         bedroom_match = re.search(
             r"\b\d{1,2}\s*(?:[-–]\s*\d{1,2}\s*)?(?:bhk|bedrooms?)\b",
@@ -519,9 +515,7 @@ def _is_individual_listing_candidate(
     if _CATEGORY_PAGE_TITLE.search(title):
         return False
 
-    source_text = " ".join(
-        (title, result.get("content", ""), result.get("raw_content", ""))
-    )
+    source_text = " ".join((title, result.get("content", "")))
     has_specific_property_type = bool(_INDIVIDUAL_PROPERTY_TITLE.search(source_text))
     has_core_listing_facts = all(
         str(details.get(key) or "").strip()
