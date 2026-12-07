@@ -473,13 +473,46 @@ def _backfill_listing_facts(
 
     if not recovered.get("price"):
         recovered["price"] = _source_listing_price(source_text)
+    if not recovered.get("bathrooms"):
+        bathroom_match = re.search(r"\b\d{1,2}\s*bathrooms?\b", source_text, re.I)
+        if bathroom_match:
+            recovered["bathrooms"] = bathroom_match.group(0)
+    if not recovered.get("area"):
+        area_match = re.search(
+            r"\b[\d,]+(?:\.\d+)?\s*(?:sq\.?\s*(?:ft|feet|m|meter|meters)|"
+            r"square\s+(?:feet|meters?))\b",
+            source_text,
+            re.I,
+        )
+        if area_match:
+            recovered["area"] = area_match.group(0)
+    if not recovered.get("floor"):
+        floor_match = re.search(
+            r"\b(?:ground|\d{1,2}(?:st|nd|rd|th)?)\s+floor\b", source_text, re.I
+        )
+        if floor_match:
+            recovered["floor"] = floor_match.group(0)
+    if not recovered.get("building_age"):
+        age_match = re.search(
+            r"\b\d{1,2}(?:\s*[-–]\s*\d{1,2})?\s+years?\s+old\b",
+            source_text,
+            re.I,
+        )
+        if age_match:
+            recovered["building_age"] = age_match.group(0)
+    if not recovered.get("furnishing"):
+        furnishing_match = re.search(
+            r"\b(?:(?:fully|semi)\s+)?furnished|unfurnished\b", source_text, re.I
+        )
+        if furnishing_match:
+            recovered["furnishing"] = furnishing_match.group(0)
     return recovered
 
 
 def _is_individual_listing_candidate(
-    result: Dict[str, Any], facts: Any, details: Dict[str, str]
+    result: Dict[str, Any], is_specific_listing: bool, details: Dict[str, str]
 ) -> bool:
-    if facts.is_specific_listing:
+    if is_specific_listing:
         return True
 
     title = result.get("title", "")
@@ -727,6 +760,7 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
         facts_by_index = {}
         specific_listing_count = 0
         candidate_rejections: Counter[str] = Counter()
+        listing_facts = []
         extraction_failed = False
         extraction_partial = False
         try:
@@ -830,7 +864,7 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
                         source_result, fact_values, criteria_for_search
                     )
                     if not _is_individual_listing_candidate(
-                        source_result, facts, fact_values
+                        source_result, facts.is_specific_listing, fact_values
                     ):
                         reason = (
                             "category_page"
@@ -847,10 +881,40 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
         except Exception as error:
             extraction_failed = True
             logger.warning(
-                "Property detail extraction failed; no unverified cards will be shown (error=%s, status=%s).",
+                "Property detail extraction failed; trying source-only verification (error=%s, status=%s).",
                 type(error).__name__,
                 getattr(error, "status_code", None),
             )
+
+        source_fallback_used = False
+        for index, result in enumerate(results):
+            if index in facts_by_index:
+                continue
+            source_facts = _backfill_listing_facts(
+                result,
+                {key: "" for key in PROPERTY_FACT_LENGTHS},
+                criteria_for_search,
+            )
+            if not _is_individual_listing_candidate(result, False, source_facts):
+                reason = (
+                    "category_page"
+                    if _CATEGORY_PAGE_TITLE.search(result["title"])
+                    else "insufficient_source_listing_facts"
+                )
+                candidate_rejections[reason] += 1
+                continue
+            facts_by_index[index] = {
+                key: value[:PROPERTY_FACT_LENGTHS[key]]
+                for key, value in source_facts.items()
+            }
+            source_fallback_used = True
+
+        if source_fallback_used:
+            # Local source parsing can still verify hard constraints when both
+            # configured model providers are unavailable.
+            extraction_failed = False
+
+        specific_listing_count = len(facts_by_index)
 
         property_results = []
         rejection_reasons: Counter[str] = Counter()
@@ -879,7 +943,13 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
                     break
 
         extraction_status = (
-            "failed" if extraction_failed else "partial" if extraction_partial else "ok"
+            "failed"
+            if extraction_failed
+            else "source_fallback"
+            if source_fallback_used
+            else "partial"
+            if extraction_partial
+            else "ok"
         )
         logger.info(
             "Property search verification | retrieved=%s | extraction_status=%s | individual_candidates=%s | candidate_rejected=%s | matching_constraints=%s | rejected=%s",
@@ -909,6 +979,11 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
                 response_message += (
                     "\n\nSome other property pages could not be checked because "
                     "the search providers are temporarily unavailable."
+                )
+            elif source_fallback_used:
+                response_message += (
+                    "\n\nSome details were read directly from the retrieved pages "
+                    "because property detail extraction was unavailable."
                 )
         elif extraction_partial:
             response_message += (
