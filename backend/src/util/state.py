@@ -26,6 +26,9 @@ def update_search_criteria(
     
     city_in_new = "city" in new
     state_in_new = "state" in new
+    location_changed = (
+        city_in_new and new["city"] != current.get("city")
+    ) or (state_in_new and new["state"] != current.get("state"))
 
     if city_in_new and state_in_new:
         result["city"] = new["city"]
@@ -45,12 +48,14 @@ def update_search_criteria(
         result["localities"] = new["localities"]
         if new["localities"]:
             result["locality"] = new.get("locality") or new["localities"][0]
+        else:
+            result.pop("locality", None)
     elif "locality" in new:
         result["locality"] = new["locality"]
         result["localities"] = [new["locality"]] if new["locality"] else []
     if "location_relation" in new:
         result["location_relation"] = new["location_relation"]
-    elif city_in_new or state_in_new:
+    elif location_changed:
         if "locality" not in new and "localities" not in new:
             result.pop("locality", None)
             result.pop("localities", None)

@@ -3,11 +3,11 @@ import logging
 import re
 from collections import Counter
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Literal
 
 from dotenv import load_dotenv
 from langchain_core.messages import AIMessage, ToolMessage
-from langchain_core.pydantic_v1 import BaseModel
+from langchain_core.pydantic_v1 import BaseModel, Field
 
 from src.util.property_search import PropertySearchUnavailable, search_properties
 from src.util.state import State, update_search_criteria
@@ -35,6 +35,9 @@ class SearchCriteriaObject(BaseModel):
     min_bathroom: int | None = None
     max_price: float | None = None
     min_price: float | None = None
+    clear_fields: List[
+        Literal["location", "transaction_type", "bedrooms", "bathrooms", "price"]
+    ] = Field(default_factory=list)
 
 
 class PropertyListingFacts(BaseModel):
@@ -669,8 +672,13 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
                 SYSTEM_MESSAGE
                 + "\nReturn only a JSON object with locality, localities, location_relation, "
                 "city, state, transaction_type, min_bedroom, max_bedroom, "
-                "min_bathroom, min_price, and "
-                "max_price. Distinguish a neighborhood/locality from the city. "
+                "min_bathroom, min_price, max_price, and clear_fields. "
+                "Only change criteria stated in the latest request; leave unspecified "
+                "criteria out so saved preferences are preserved. Add a field group to "
+                "clear_fields only when the user explicitly asks to clear it. Valid "
+                "clear_fields values are location, transaction_type, bedrooms, bathrooms, "
+                "and price. "
+                "Distinguish a neighborhood/locality from the city. "
                 "For requests like 2-3 BHK, set min_bedroom to 2 and max_bedroom to 3. "
                 "Capture every named nearby locality in localities. "
                 "Set location_relation to near for near/around/close to requests, "
@@ -680,7 +688,7 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
                 'Example: {"locality":null,"localities":null,"location_relation":null,'
                 '"city":null,"state":null,"transaction_type":null,"min_bedroom":null,'
                 '"max_bedroom":null,"min_bathroom":null,'
-                '"min_price":null,"max_price":null}.'
+                '"min_price":null,"max_price":null,"clear_fields":[]}.'
             ),
         },
         {"role": "user", "content": f"Current Criteria: {json.dumps(current_criteria, indent=2)}"},
@@ -704,22 +712,53 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
         new_search_criteria = dict(current_criteria)
         extraction_failed = True
 
+    allowed_clear_fields = {
+        "location", "transaction_type", "bedrooms", "bathrooms", "price"
+    }
+    clear_fields = {
+        value
+        for value in new_search_criteria.pop("clear_fields", [])
+        if value in allowed_clear_fields
+    }
+    if re.search(r"\b(?:clear|reset)\s+(?:all|every)(?:\s+my)?\s+filters?\b", user_query, re.I):
+        clear_fields = set(allowed_clear_fields)
+    if "location" in clear_fields:
+        new_search_criteria.update(
+            {
+                "city": None,
+                "state": None,
+                "locality": None,
+                "localities": [],
+                "location_relation": None,
+            }
+        )
+    if "transaction_type" in clear_fields:
+        new_search_criteria["transaction_type"] = None
+    if "bedrooms" in clear_fields:
+        new_search_criteria.update({"min_bedroom": None, "max_bedroom": None})
+    if "bathrooms" in clear_fields:
+        new_search_criteria["min_bathroom"] = None
+    if "price" in clear_fields:
+        new_search_criteria.update({"min_price": None, "max_price": None})
+
     bedroom_range = _BEDROOM_RANGE.search(user_query)
     explicit_bedrooms = _explicit_count(user_query, r"bhk|bed(?:room)?s?")
     if bedroom_range:
         new_search_criteria["min_bedroom"] = int(bedroom_range.group(1))
         new_search_criteria["max_bedroom"] = int(bedroom_range.group(2))
     elif explicit_bedrooms is None:
-        new_search_criteria.pop("min_bedroom", None)
-        new_search_criteria.pop("max_bedroom", None)
+        if "bedrooms" not in clear_fields:
+            new_search_criteria.pop("min_bedroom", None)
+            new_search_criteria.pop("max_bedroom", None)
     else:
         new_search_criteria["min_bedroom"] = explicit_bedrooms
         new_search_criteria["max_bedroom"] = None
 
     explicit_bathrooms = _explicit_count(user_query, r"bath(?:room)?s?")
     if explicit_bathrooms is None:
-        new_search_criteria.pop("min_bathroom", None)
-        if explicit_bedrooms is not None:
+        if "bathrooms" not in clear_fields:
+            new_search_criteria.pop("min_bathroom", None)
+        if explicit_bedrooms is not None and "bathrooms" not in clear_fields:
             # A fresh explicit bedroom request must not inherit an inferred bath filter.
             new_search_criteria["min_bathroom"] = None
     else:
@@ -753,7 +792,7 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
     elif re.search(r"\b(?:for rent|rent|lease|rental)\b", user_query, re.I):
         criteria_for_search["transaction_type"] = "rent"
         new_search_criteria["transaction_type"] = "rent"
-    else:
+    elif "transaction_type" not in clear_fields:
         new_search_criteria.pop("transaction_type", None)
     near_location_requested = bool(_NEAR_LOCATION_CLAUSE.search(user_query))
     inferred_localities = _query_localities(
