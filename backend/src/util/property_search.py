@@ -145,9 +145,21 @@ def _discover_individual_listing_pages(
     if not category_results or not hasattr(client, "map"):
         return direct_results[:PROPERTY_SEARCH_CANDIDATE_LIMIT]
 
+    category_sources = []
+    mapped_domains = set()
+    for source in category_results:
+        domain = _preferred_domain_for_url(source["url"])
+        if not domain or domain in mapped_domains:
+            continue
+        category_sources.append(source)
+        mapped_domains.add(domain)
+        if len(category_sources) >= _MAX_CATEGORY_PAGES_TO_MAP:
+            break
+
     discovered = []
+    mapped_source_pages = 0
     seen_urls = {result["url"] for result in direct_results}
-    for source in category_results[:_MAX_CATEGORY_PAGES_TO_MAP]:
+    for source in category_sources:
         domain = _preferred_domain_for_url(source["url"])
         if not domain:
             continue
@@ -155,8 +167,8 @@ def _discover_individual_listing_pages(
             response = client.map(
                 url=source["url"],
                 max_depth=1,
-                max_breadth=10,
-                limit=5,
+                max_breadth=20,
+                limit=10,
                 instructions=(
                     "Find individual residential property detail pages linked from this "
                     "page. Exclude search, filter, category, project overview, and "
@@ -166,6 +178,7 @@ def _discover_individual_listing_pages(
                 allow_external=False,
                 timeout=15,
             )
+            mapped_source_pages += 1
         except Exception as error:
             logger.warning(
                 "Property listing link discovery failed; continuing with other pages (error=%s).",
@@ -216,11 +229,12 @@ def _discover_individual_listing_pages(
     if category_results and not discovered:
         logger.info(
             "Category pages found but no individual listing URLs were discovered | pages=%s",
-            min(len(category_results), _MAX_CATEGORY_PAGES_TO_MAP),
+            mapped_source_pages,
         )
     logger.info(
-        "Property listing discovery | category_pages=%s | individual_urls=%s | direct_pages=%s",
+        "Property listing discovery | category_pages=%s | mapped_pages=%s | individual_urls=%s | direct_pages=%s",
         len(category_results),
+        mapped_source_pages,
         len(discovered),
         len(direct_results),
     )
