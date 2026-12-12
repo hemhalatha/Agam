@@ -119,6 +119,85 @@ class PropertySearchTests(unittest.TestCase):
         self.assertEqual(len(listings), 1)
         self.assertEqual(listings[0]["url"], "https://housing.com/chennai-home")
 
+    def test_maps_category_pages_to_individual_listing_urls(self):
+        client = Mock()
+        client.search.side_effect = [
+            {"results": []},
+            {
+                "results": [
+                    {
+                        "title": "8 Second Hands Flats in Nesapakkam for Sale",
+                        "url": "https://nobroker.in/resale-flats-in-nesapakkam_chennai",
+                        "content": "Several resale flats in Nesapakkam.",
+                    }
+                ]
+            },
+        ]
+        client.map.return_value = {
+            "results": [
+                "https://nobroker.in/property/buy/2-bhk-flat-nesapakkam/123",
+                "https://nobroker.in/properties-for-sale-below-80-lakhs-in-nesapakkam",
+                "https://magicbricks.com/propertyDetails/not-from-this-site",
+                "javascript:alert(1)",
+            ]
+        }
+        client.extract.return_value = {
+            "results": [
+                {
+                    "url": "https://nobroker.in/property/buy/2-bhk-flat-nesapakkam/123",
+                    "raw_content": (
+                        "# 2 BHK Flat for Sale in Nesapakkam\n"
+                        "Built-up area 980 sqft. Price ₹75 Lac."
+                    ),
+                }
+            ]
+        }
+
+        listings = search_properties(
+            "2 BHK flat for sale in Nesapakkam below 80 lakhs",
+            {"city": "Chennai", "locality": "Nesapakkam", "min_bedroom": 2},
+            client=client,
+        )
+
+        self.assertEqual(len(listings), 1)
+        self.assertEqual(
+            listings[0]["url"],
+            "https://nobroker.in/property/buy/2-bhk-flat-nesapakkam/123",
+        )
+        self.assertEqual(listings[0]["title"], "2 BHK Flat for Sale in Nesapakkam")
+        self.assertTrue(listings[0]["direct_extracted"])
+        client.map.assert_called_once()
+        self.assertFalse(client.map.call_args.kwargs["allow_external"])
+        self.assertEqual(
+            client.extract.call_args.kwargs["urls"],
+            ["https://nobroker.in/property/buy/2-bhk-flat-nesapakkam/123"],
+        )
+
+    def test_does_not_return_a_category_page_when_no_detail_link_is_found(self):
+        client = Mock()
+        client.search.side_effect = [
+            {"results": []},
+            {
+                "results": [
+                    {
+                        "title": "Flats under 80 Lakhs in Nesapakkam Chennai",
+                        "url": "https://nobroker.in/flats-under-80-lakhs-in-nesapakkam",
+                        "content": "Multiple properties are listed here.",
+                    }
+                ]
+            },
+        ]
+        client.map.return_value = {"results": []}
+
+        listings = search_properties(
+            "2 BHK flat for sale in Nesapakkam below 80 lakhs",
+            {"city": "Chennai", "locality": "Nesapakkam", "min_bedroom": 2},
+            client=client,
+        )
+
+        self.assertEqual(listings, [])
+        client.extract.assert_not_called()
+
     def test_reports_missing_configuration_without_calling_the_provider(self):
         with patch.dict(os.environ, {"TAVILY_API_KEY": ""}):
             with self.assertRaisesRegex(PropertySearchUnavailable, "TAVILY_API_KEY"):

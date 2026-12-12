@@ -85,3 +85,23 @@ class SearchCriteriaAgentTests(unittest.TestCase):
                 }
             ],
         )
+
+    def test_does_not_replace_one_listing_area_with_all_page_measurements(self):
+        source = {
+            "title": "2 BHK Flat for Sale in Nesapakkam",
+            "url": "https://nobroker.in/property/buy/2-bhk-flat-nesapakkam/123",
+            "content": "",
+            "raw_content": (
+                "Main listing: built-up area 980 sqft. "
+                "Similar homes: carpet area 562 sqft; 1050 sqft."
+            ),
+            "direct_extracted": True,
+        }
+
+        facts = self.agent._backfill_listing_facts(
+            source,
+            {"area": "980 sqft (built-up area)"},
+            {"locality": "Nesapakkam"},
+        )
+
+        self.assertEqual(facts["area"], "980 sqft (built-up area)")

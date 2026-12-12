@@ -193,10 +193,11 @@ def _contains_location_phrase(source: str, target: str) -> bool:
 
 
 def _listing_source_text(result: Dict[str, Any]) -> str:
-    parts = [result.get("title", ""), result.get("content", "")]
-    if result.get("direct_extracted"):
-        parts.append(result.get("raw_content", ""))
-    return " ".join(part for part in parts if isinstance(part, str))
+    return " ".join(
+        part
+        for part in (result.get("title", ""), result.get("content", ""))
+        if isinstance(part, str)
+    )
 
 
 def _query_localities(
@@ -423,82 +424,6 @@ def _source_listing_price(source_text: str) -> str:
     return ""
 
 
-def _area_details_from_source(source_text: str) -> str:
-    measurement_pattern = re.compile(
-        r"(?P<amount>[\d,]+(?:\.\d+)?)\s*(?P<unit>sq\.?\s*(?:ft|feet|m|meters?)|"
-        r"sqft|square\s+(?:feet|meters?))\b",
-        re.I,
-    )
-    specific_label_pattern = re.compile(
-        r"\b(?P<label>super[\s-]*built[\s-]*up|carpet|built[\s-]*up|plot|land)"
-        r"(?:\s+area)?\b",
-        re.I,
-    )
-    generic_label_pattern = re.compile(r"\barea\b", re.I)
-    priority = {
-        "carpet": 0,
-        "built-up": 1,
-        "super built-up": 2,
-        "area": 3,
-        "plot": 4,
-        "land": 5,
-    }
-    measurements = []
-    for measurement in measurement_pattern.finditer(source_text):
-        preceding = source_text[max(0, measurement.start() - 12):measurement.start()]
-        following = source_text[measurement.end():measurement.end() + 16]
-        if re.search(r"(?:₹|rs\.?|inr)\s*$", preceding, re.I) or re.match(
-            r"\s*(?:/|per\s*)", following, re.I
-        ):
-            continue
-
-        start = max(0, measurement.start() - 55)
-        end = min(len(source_text), measurement.end() + 35)
-        context_start = source_text[start:measurement.start()]
-        context_end = source_text[measurement.end():end]
-        nearby_labels = []
-        for label_match in specific_label_pattern.finditer(context_start):
-            distance = len(context_start) - label_match.end()
-            nearby_labels.append((distance, label_match.group("label")))
-        for label_match in specific_label_pattern.finditer(context_end):
-            nearby_labels.append((label_match.start(), label_match.group("label")))
-
-        if nearby_labels:
-            _, raw_label = min(nearby_labels, key=lambda item: item[0])
-            normalized_label = re.sub(r"[\s-]+", " ", raw_label.casefold()).strip()
-            if normalized_label == "land":
-                label = "land"
-            elif normalized_label == "plot":
-                label = "plot"
-            elif normalized_label == "carpet":
-                label = "carpet"
-            elif normalized_label.startswith("super"):
-                label = "super built-up"
-            else:
-                label = "built-up"
-        elif generic_label_pattern.search(context_start + context_end):
-            label = "area"
-        else:
-            label = "area"
-
-        amount = f"{measurement.group('amount')} {measurement.group('unit').strip()}"
-        measurements.append((priority.get(label, 9), label, amount))
-
-    if not measurements:
-        return ""
-    measurements.sort(key=lambda item: item[0])
-    unique = []
-    seen = set()
-    for _, label, amount in measurements:
-        normalized = (label, _normalize_text(amount))
-        if normalized in seen:
-            continue
-        seen.add(normalized)
-        suffix = " area" if label != "area" else ""
-        unique.append(f"{amount} ({label}{suffix})")
-    return "; ".join(unique)
-
-
 def _backfill_listing_facts(
     result: Dict[str, Any], details: Dict[str, str], criteria: Dict[str, Any]
 ) -> Dict[str, str]:
@@ -556,9 +481,7 @@ def _backfill_listing_facts(
         )
         if furnishing_match:
             recovered["furnishing"] = furnishing_match.group(0)
-    if result.get("direct_extracted"):
-        recovered["area"] = _area_details_from_source(result.get("raw_content", ""))
-    else:
+    if not result.get("direct_extracted"):
         # Search snippets and generic page text are not reliable enough to
         # distinguish this home's carpet/built-up area from a plot or neighbor.
         recovered["area"] = ""

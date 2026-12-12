@@ -3,7 +3,7 @@ import os
 import re
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from tavily import TavilyClient
 
@@ -22,6 +22,20 @@ _EXPLICIT_BEDROOM_QUERY = re.compile(
     r"\b\d{1,2}\s*(?:(?:-|–|to)\s*\d{1,2}\s*)?(?:bhk|bedrooms?)\b",
     re.IGNORECASE,
 )
+_CATEGORY_PAGE_TITLE = re.compile(
+    r"\b(?:(?:resale|second[-\s]+hands?)\s+)?"
+    r"(?:flats|apartments|houses|homes|properties|listings)\b.*"
+    r"\b(?:for sale|for rent|sale|rent|below|under)\b",
+    re.IGNORECASE,
+)
+_CATEGORY_PAGE_PATH = re.compile(
+    r"/(?:properties|property|flats|apartments|houses|homes|resale-flats|"
+    r"second-hand-flats)-(?:for-sale|for-rent|in|under|below)(?:[-_/]|$)|"
+    r"/(?:buy-property-in|search/(?:property|flat|house)/(?:buy|rent))(?:[-_/]|$)",
+    re.IGNORECASE,
+)
+_MAX_CATEGORY_PAGES_TO_MAP = 2
+_MAX_DISCOVERED_LISTING_URLS = 10
 logger = logging.getLogger(__name__)
 
 
@@ -85,7 +99,135 @@ def search_properties(
             raise
         raise PropertySearchUnavailable("The property search provider is unavailable.") from error
 
+    results = _discover_individual_listing_pages(search_client, results)
     return _extract_listing_pages(search_client, results)
+
+
+def _preferred_domain_for_url(url: str) -> str | None:
+    try:
+        hostname = (urlsplit(url).hostname or "").casefold()
+    except ValueError:
+        return None
+    return next(
+        (
+            domain
+            for domain in PROPERTY_SEARCH_PREFERRED_DOMAINS
+            if hostname == domain or hostname.endswith(f".{domain}")
+        ),
+        None,
+    )
+
+
+def _is_category_page(result: Dict[str, Any]) -> bool:
+    if _CATEGORY_PAGE_TITLE.search(str(result.get("title", ""))):
+        return True
+    try:
+        path = urlsplit(str(result.get("url", ""))).path
+    except ValueError:
+        return False
+    return bool(_CATEGORY_PAGE_PATH.search(path))
+
+
+def _candidate_title_from_url(url: str) -> str:
+    try:
+        slug = urlsplit(url).path.rstrip("/").rsplit("/", 1)[-1]
+    except ValueError:
+        slug = "Property listing"
+    return re.sub(r"[-_]+", " ", unquote(slug)).strip()[:200] or "Property listing"
+
+
+def _discover_individual_listing_pages(
+    client: Any, results: List[Dict[str, Any]]
+) -> List[Dict[str, Any]]:
+    """Use search/category pages to discover detail URLs, never as home cards."""
+    direct_results = [result for result in results if not _is_category_page(result)]
+    category_results = [result for result in results if _is_category_page(result)]
+    if not category_results or not hasattr(client, "map"):
+        return direct_results[:PROPERTY_SEARCH_CANDIDATE_LIMIT]
+
+    discovered = []
+    seen_urls = {result["url"] for result in direct_results}
+    for source in category_results[:_MAX_CATEGORY_PAGES_TO_MAP]:
+        domain = _preferred_domain_for_url(source["url"])
+        if not domain:
+            continue
+        try:
+            response = client.map(
+                url=source["url"],
+                max_depth=1,
+                max_breadth=10,
+                limit=5,
+                instructions=(
+                    "Find individual residential property detail pages linked from this "
+                    "page. Exclude search, filter, category, project overview, and "
+                    "recommendation pages."
+                ),
+                select_domains=[domain],
+                allow_external=False,
+                timeout=15,
+            )
+        except Exception as error:
+            logger.warning(
+                "Property listing link discovery failed; continuing with other pages (error=%s).",
+                type(error).__name__,
+            )
+            continue
+
+        mapped_urls = response.get("results", []) if isinstance(response, dict) else []
+        if not isinstance(mapped_urls, list):
+            continue
+        for item in mapped_urls:
+            candidate_url = item.get("url") if isinstance(item, dict) else item
+            if not isinstance(candidate_url, str):
+                continue
+            try:
+                parsed = urlsplit(candidate_url.strip())
+            except ValueError:
+                continue
+            normalized_url = parsed.geturl()
+            if (
+                parsed.scheme not in {"http", "https"}
+                or not parsed.netloc
+                or parsed.username is not None
+                or parsed.password is not None
+                or _preferred_domain_for_url(normalized_url) != domain
+                or _CATEGORY_PAGE_PATH.search(parsed.path)
+                or normalized_url in seen_urls
+            ):
+                continue
+            seen_urls.add(normalized_url)
+            discovered.append(
+                {
+                    "title": _candidate_title_from_url(normalized_url),
+                    "url": normalized_url,
+                    "content": "",
+                    "raw_content": "",
+                    "direct_extracted": False,
+                    "score": source.get("score"),
+                    "retrieved_at": source.get("retrieved_at"),
+                    "discovered_from": source["url"],
+                }
+            )
+            if len(discovered) >= _MAX_DISCOVERED_LISTING_URLS:
+                break
+        if len(discovered) >= _MAX_DISCOVERED_LISTING_URLS:
+            break
+
+    if category_results and not discovered:
+        logger.info(
+            "Category pages found but no individual listing URLs were discovered | pages=%s",
+            min(len(category_results), _MAX_CATEGORY_PAGES_TO_MAP),
+        )
+    logger.info(
+        "Property listing discovery | category_pages=%s | individual_urls=%s | direct_pages=%s",
+        len(category_results),
+        len(discovered),
+        len(direct_results),
+    )
+    return _merge_results(
+        direct_results,
+        discovered,
+    )[:PROPERTY_SEARCH_CANDIDATE_LIMIT]
 
 
 def _alternate_location_terms(criteria: Dict[str, Any]) -> List[str]:
@@ -228,7 +370,21 @@ def _extract_listing_pages(
         if extracted_text:
             result["raw_content"] = extracted_text[:8000]
             result["direct_extracted"] = True
+            if result.get("discovered_from"):
+                result["title"] = _title_from_extracted_content(extracted_text) or result[
+                    "title"
+                ]
     return results
+
+
+def _title_from_extracted_content(content: str) -> str:
+    for line in content.splitlines():
+        match = re.match(r"^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$", line)
+        if match:
+            title = match.group(1).strip()
+            if title:
+                return title[:200]
+    return ""
 
 
 def _build_search_query(user_query: str, criteria: Dict[str, Any]) -> str:
