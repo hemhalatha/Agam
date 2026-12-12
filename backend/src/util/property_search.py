@@ -14,6 +14,14 @@ PROPERTY_SEARCH_PREFERRED_DOMAINS = (
     "housing.com",
     "nobroker.in",
 )
+PROPERTY_SEARCH_DOMAIN_GROUPS = (
+    PROPERTY_SEARCH_PREFERRED_DOMAINS[:2],
+    PROPERTY_SEARCH_PREFERRED_DOMAINS[2:],
+)
+_EXPLICIT_BEDROOM_QUERY = re.compile(
+    r"\b\d{1,2}\s*(?:(?:-|–|to)\s*\d{1,2}\s*)?(?:bhk|bedrooms?)\b",
+    re.IGNORECASE,
+)
 logger = logging.getLogger(__name__)
 
 
@@ -42,40 +50,39 @@ def search_properties(
         raise PropertySearchUnavailable("TAVILY_API_KEY is not configured.")
 
     query = _build_search_query(user_query, criteria)
+    alternate_query = _build_alternate_search_query(user_query, criteria)
     try:
         search_client = client if client is not None else TavilyClient(api_key=key)
-        response = search_client.search(
-            query=query,
-            search_depth="advanced",
-            max_results=10,
-            country="india",
-            include_domains=PROPERTY_SEARCH_PREFERRED_DOMAINS,
-            include_domains_mode="prefer",
-            include_answer=False,
-        )
-        results = _normalize_results(response)
-        if len(results) < PROPERTY_SEARCH_CANDIDATE_LIMIT:
-            alternate_query = _build_alternate_search_query(user_query, criteria)
-            if alternate_query and alternate_query != query:
-                try:
-                    alternate_response = search_client.search(
-                        query=alternate_query,
-                        search_depth="advanced",
-                        max_results=10,
-                        country="india",
-                        include_domains=PROPERTY_SEARCH_PREFERRED_DOMAINS,
-                        include_domains_mode="prefer",
-                        include_answer=False,
-                    )
-                    results = _merge_results(
-                        results, _normalize_results(alternate_response)
-                    )
-                except Exception as error:
-                    logger.warning(
-                        "Alternate property search failed; keeping primary results (error=%s).",
-                        type(error).__name__,
-                    )
+        query_results = []
+        successful_searches = 0
+        for search_query, domains in zip(
+            (query, alternate_query), PROPERTY_SEARCH_DOMAIN_GROUPS
+        ):
+            try:
+                response = search_client.search(
+                    query=search_query,
+                    search_depth="advanced",
+                    max_results=10,
+                    country="india",
+                    include_domains=domains,
+                    include_domains_mode="prefer",
+                    include_answer=False,
+                )
+                successful_searches += 1
+                query_results.append(_normalize_results(response))
+            except Exception as error:
+                logger.warning(
+                    "Property search failed for a domain group; keeping other results (error=%s).",
+                    type(error).__name__,
+                )
+        if successful_searches == 0:
+            raise PropertySearchUnavailable(
+                "The property search provider is unavailable."
+            )
+        results = _merge_results(*query_results)
     except Exception as error:
+        if isinstance(error, PropertySearchUnavailable):
+            raise
         raise PropertySearchUnavailable("The property search provider is unavailable.") from error
 
     return _extract_listing_pages(search_client, results)
@@ -89,16 +96,17 @@ def _alternate_location_terms(criteria: Dict[str, Any]) -> List[str]:
 
 
 def _build_alternate_search_query(user_query: str, criteria: Dict[str, Any]) -> str:
-    """Use a broader listing-oriented query when the first search is sparse."""
-    terms = []
+    """Search alternate portals with the user's wording and listing synonyms."""
+    terms = [user_query.strip()[:220]] if user_query.strip() else []
     minimum_bedrooms = criteria.get("min_bedroom")
     maximum_bedrooms = criteria.get("max_bedroom")
-    if minimum_bedrooms is not None and maximum_bedrooms is not None:
-        terms.append(f"{minimum_bedrooms} to {maximum_bedrooms} BHK")
-    elif minimum_bedrooms is not None:
-        terms.append(f"{minimum_bedrooms}+ BHK")
-    elif maximum_bedrooms is not None:
-        terms.append(f"up to {maximum_bedrooms} BHK")
+    if not _EXPLICIT_BEDROOM_QUERY.search(user_query):
+        if minimum_bedrooms is not None and maximum_bedrooms is not None:
+            terms.append(f"{minimum_bedrooms} to {maximum_bedrooms} BHK")
+        elif minimum_bedrooms is not None:
+            terms.append(f"{minimum_bedrooms}+ BHK")
+        elif maximum_bedrooms is not None:
+            terms.append(f"up to {maximum_bedrooms} BHK")
 
     query_text = user_query.casefold()
     if "villa" in query_text:
@@ -121,23 +129,40 @@ def _build_alternate_search_query(user_query: str, criteria: Dict[str, Any]) -> 
     for key in ("city", "state"):
         if criteria.get(key):
             terms.append(str(criteria[key]))
-    terms.append("property listing")
+    terms.append("individual property listing")
+    for key, prefix in (("max_price", "up to"), ("min_price", "from")):
+        amount = criteria.get(key)
+        if amount is None:
+            continue
+        amount = float(amount)
+        if amount >= 10_000_000:
+            formatted_amount = f"₹{amount / 10_000_000:g} crore"
+        elif amount >= 100_000:
+            formatted_amount = f"₹{amount / 100_000:g} lakh"
+        else:
+            formatted_amount = f"₹{amount:,.0f}"
+        terms.append(f"{prefix} {formatted_amount}")
     return re.sub(r"\s+", " ", " ".join(terms)).strip()[:400]
 
 
 def _merge_results(
-    first: List[Dict[str, Any]], second: List[Dict[str, Any]]
+    *result_sets: List[Dict[str, Any]],
 ) -> List[Dict[str, Any]]:
     merged = []
     seen_urls = set()
-    for result in [*first, *second]:
-        url = result["url"]
-        if url in seen_urls:
-            continue
-        seen_urls.add(url)
-        merged.append(result)
-        if len(merged) >= PROPERTY_SEARCH_CANDIDATE_LIMIT:
-            break
+    maximum_length = max((len(results) for results in result_sets), default=0)
+    for index in range(maximum_length):
+        for results in result_sets:
+            if index >= len(results):
+                continue
+            result = results[index]
+            url = result["url"]
+            if url in seen_urls:
+                continue
+            seen_urls.add(url)
+            merged.append(result)
+            if len(merged) >= PROPERTY_SEARCH_CANDIDATE_LIMIT:
+                return merged
     return merged
 
 
