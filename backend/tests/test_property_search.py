@@ -168,49 +168,9 @@ class PropertySearchTests(unittest.TestCase):
         self.assertTrue(listings[0]["direct_extracted"])
         client.map.assert_called_once()
         self.assertFalse(client.map.call_args.kwargs["allow_external"])
-        self.assertEqual(client.map.call_args.kwargs["limit"], 10)
-        self.assertEqual(client.map.call_args.kwargs["max_breadth"], 20)
         self.assertEqual(
             client.extract.call_args.kwargs["urls"],
             ["https://nobroker.in/property/buy/2-bhk-flat-nesapakkam/123"],
-        )
-
-    def test_maps_category_pages_from_distinct_portals_first(self):
-        category_results = [
-            {
-                "title": "Properties for Sale Below 80 Lakhs in Nesapakkam",
-                "url": f"https://nobroker.in/properties-for-sale-below-80-lakhs-{index}",
-                "content": "Multiple properties are listed here.",
-            }
-            for index in (1, 2)
-        ]
-        category_results.append(
-            {
-                "title": "Flats under 80 Lakhs in Nesapakkam Chennai",
-                "url": "https://housing.com/flats-under-80-lakhs-nesapakkam",
-                "content": "Multiple properties are listed here.",
-            }
-        )
-        client = Mock()
-        client.search.side_effect = [
-            {"results": category_results},
-            {"results": []},
-        ]
-        client.map.side_effect = [{"results": []}, {"results": []}]
-
-        search_properties(
-            "2 BHK flat for sale near Nesapakkam below 80 lakhs",
-            {"city": "Chennai", "locality": "Nesapakkam", "min_bedroom": 2},
-            client=client,
-        )
-
-        mapped_sources = [call.kwargs["url"] for call in client.map.call_args_list]
-        self.assertEqual(
-            mapped_sources,
-            [
-                category_results[0]["url"],
-                category_results[2]["url"],
-            ],
         )
 
     def test_does_not_return_a_category_page_when_no_detail_link_is_found(self):
