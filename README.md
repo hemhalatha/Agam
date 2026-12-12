@@ -598,6 +598,11 @@ GEMINI_TIMEOUT_SECONDS=30
 LLM_FALLBACK_ENABLED=true
 LLM_FALLBACK_COOLDOWN_SECONDS=300
 TAVILY_API_KEY=your_tavily_api_key
+# Nearby searches use Nominatim by default. These settings are optional.
+GEOCODING_ENABLED=true
+GEOCODING_BASE_URL=https://nominatim.openstreetmap.org/search
+GEOCODING_USER_AGENT=AgamPropertySearch/1.0
+PROPERTY_SEARCH_NEAR_RADIUS_KM=5
 
 LANGCHAIN_API_KEY=your_langsmith_api_key
 LANGCHAIN_TRACING_V2=true
@@ -606,6 +611,8 @@ LANGCHAIN_PROJECT=Agam
 ```
 
 Gemini is an optional fallback for Groq rate limits, spend-limit exhaustion, and transient provider/network failures. If `GEMINI_API_KEY` is unset or `LLM_FALLBACK_ENABLED=false`, the app uses Groq only. Gemini needs its own working API access and quota; authentication errors and invalid requests are surfaced without switching providers.
+
+Nearby property searches use locality-level geocoding. The default radius is 5 km and can be changed with `PROPERTY_SEARCH_NEAR_RADIUS_KM`. The geocoder endpoint and identifying `GEOCODING_USER_AGENT` are configurable so a compatible provider can replace Nominatim without a code change. Calls send locality, city, and state only; they do not send a user's message or contact details. The backend uses a PostgreSQL advisory lock to serialize requests across workers and avoid exceeding one Nominatim request per second. If PostgreSQL is unavailable, geocoding is unavailable and nearby candidates remain unverified. The in-process result cache reduces repeat requests. Displayed map-derived distances must include OpenStreetMap attribution: [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright). Follow the [Nominatim usage policy](https://operations.osmfoundation.org/policies/nominatim/) when operating the public endpoint; set `GEOCODING_ENABLED=false` or configure another compatible endpoint if your deployment cannot meet its policy.
 
 Configure Google OAuth credentials separately according to the calendar authentication implementation.
 
