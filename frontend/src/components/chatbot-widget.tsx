@@ -61,6 +61,7 @@ export default function ChatbotWidget({
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [inputMessage, setInputMessage] = useState('')
   const [isTyping, setIsTyping] = useState(false)
+  const [socketStatus, setSocketStatus] = useState<'connecting' | 'ready' | 'reconnecting' | 'error' | 'disconnected'>('disconnected')
   const [historyStatus, setHistoryStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const [historyError, setHistoryError] = useState<string | null>(null)
   const [historyRetry, setHistoryRetry] = useState(0)
@@ -136,6 +137,7 @@ export default function ChatbotWidget({
     let reconnectTimer: number | undefined
 
     const connect = () => {
+      setSocketStatus('connecting')
       const socket = new WebSocket(
         `${websocketBaseUrl}/ws/${encodeURIComponent(websiteId)}/${encodeURIComponent(conversationId)}`,
       )
@@ -148,6 +150,7 @@ export default function ChatbotWidget({
             socket.send(JSON.stringify({ type: 'auth', idToken }))
           }
         } catch {
+          setSocketStatus('error')
           setMessages((previous) => [
             ...previous,
             { id: uuidv4(), text: 'Your sign-in session could not be verified. Please sign in again.', sender: 'bot' },
@@ -168,6 +171,7 @@ export default function ChatbotWidget({
         }
 
         if (data.type === 'authenticated') {
+          setSocketStatus('ready')
           setIsTyping(false)
         } else if (data.type === 'bot_response' || data.type === 'error') {
           setMessages((previous) => [
@@ -193,6 +197,7 @@ export default function ChatbotWidget({
       socket.onclose = (event: CloseEvent) => {
         if (socketRef.current === socket) socketRef.current = null
         if (event.code === 4401 || event.code === 4403) {
+          setSocketStatus('error')
           setMessages((previous) => [
             ...previous,
             {
@@ -204,11 +209,17 @@ export default function ChatbotWidget({
             },
           ])
         } else if (event.code !== 1000 && event.code !== 4001 && event.code !== 4002 && shouldReconnect) {
+          setSocketStatus('reconnecting')
           reconnectTimer = window.setTimeout(connect, 3000)
+        } else {
+          setSocketStatus('disconnected')
         }
       }
 
-      socket.onerror = () => setIsTyping(false)
+      socket.onerror = () => {
+        setIsTyping(false)
+        if (shouldReconnect) setSocketStatus('reconnecting')
+      }
     }
 
     connect()
@@ -218,6 +229,7 @@ export default function ChatbotWidget({
       socketRef.current?.close(1000, 'Chat closed')
       socketRef.current = null
       setIsTyping(false)
+      setSocketStatus('disconnected')
     }
   }, [conversationId, getIdToken, historyStatus, isOpen, loadedConversationId, userId, websiteId])
 
@@ -229,7 +241,7 @@ export default function ChatbotWidget({
     event.preventDefault()
     const content = inputMessage.trim()
     const socket = socketRef.current
-    if (!content || !socket || socket.readyState !== WebSocket.OPEN) return
+    if (!content || socketStatus !== 'ready' || !socket || socket.readyState !== WebSocket.OPEN) return
 
     setMessages((previous) => [...previous, { id: uuidv4(), text: content, sender: 'user' }])
     setInputMessage('')
@@ -368,6 +380,14 @@ export default function ChatbotWidget({
             </div>
 
             <form onSubmit={handleSendMessage} className="shrink-0 border-t border-slate-200 bg-white py-4 sm:py-6">
+              {historyStatus === 'ready' && socketStatus !== 'ready' && (
+                <p className="mb-2 text-center text-xs text-slate-500" role="status">
+                  {socketStatus === 'connecting' && 'Connecting securely to Agam…'}
+                  {socketStatus === 'reconnecting' && 'Connection interrupted. Reconnecting…'}
+                  {socketStatus === 'error' && 'Chat authentication failed. Please close chat and sign in again.'}
+                  {socketStatus === 'disconnected' && 'Chat is disconnected. Close and reopen chat to reconnect.'}
+                </p>
+              )}
               <div className="flex items-end gap-3 rounded-2xl border border-slate-300 bg-white p-2 shadow-sm focus-within:border-emerald-700 focus-within:ring-2 focus-within:ring-emerald-100">
                 <label className="sr-only" htmlFor="agam-chat-message">Your message</label>
                 <textarea
@@ -385,7 +405,7 @@ export default function ChatbotWidget({
                   rows={1}
                   className="max-h-36 min-h-11 min-w-0 flex-1 resize-y bg-transparent px-3 py-3 text-sm outline-none placeholder:text-slate-400"
                 />
-                <button type="submit" className="mb-1 rounded-xl bg-emerald-800 p-3 text-white transition hover:bg-emerald-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700" aria-label="Send message">
+                <button type="submit" disabled={socketStatus !== 'ready'} className="mb-1 rounded-xl bg-emerald-800 p-3 text-white transition hover:bg-emerald-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700 disabled:cursor-not-allowed disabled:opacity-50" aria-label="Send message">
                   <Send size={19} aria-hidden="true" />
                 </button>
               </div>
