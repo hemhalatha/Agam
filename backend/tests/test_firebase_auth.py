@@ -43,6 +43,40 @@ class FirebaseTokenVerificationTests(unittest.TestCase):
             "project_or_audience_mismatch",
         )
 
+    def test_invalid_signature_and_custom_tokens_are_classified_without_logging_tokens(self):
+        signature_error = auth.InvalidIdTokenError(
+            "Signature verification failed", ValueError("Signature verification failed")
+        )
+        custom_token_error = auth.InvalidIdTokenError(
+            "verify_id_token() expects an ID token, but was given a custom token.", None
+        )
+
+        self.assertEqual(_invalid_token_reason(signature_error), "invalid_signature")
+        self.assertEqual(_invalid_token_reason(custom_token_error), "custom_token_received")
+
+    def test_valid_id_token_uses_firebase_admin_signature_and_claim_verification(self):
+        claims = {"uid": "test-user", "aud": "agam-2a424"}
+        self.verify_token.return_value = claims
+
+        verified = verify_firebase_id_token("valid-shaped-id-token")
+
+        self.assertEqual(verified, claims)
+        self.verify_token.assert_called_once_with(
+            "valid-shaped-id-token", app=self.app, check_revoked=True
+        )
+
+    def test_existing_admin_app_for_another_project_is_rejected_as_configuration_error(self):
+        self.app_patch.stop()
+        credential = SimpleNamespace(get_credential=lambda: SimpleNamespace(project_id="other-project"))
+        app = SimpleNamespace(project_id="agam-2a424", credential=credential)
+        with patch("src.util.firebase_auth.firebase_admin.get_app", return_value=app), patch.dict(
+            "os.environ", {"FIREBASE_PROJECT_ID": "agam-2a424"}
+        ):
+            from src.util.firebase_auth import _get_firebase_app
+
+            with self.assertRaises(FirebaseAuthConfigurationError):
+                _get_firebase_app()
+
     def test_firebase_admin_permission_failures_are_503_not_invalid_token_401(self):
         self.verify_token.side_effect = auth.InsufficientPermissionError(
             "permission denied", None, None

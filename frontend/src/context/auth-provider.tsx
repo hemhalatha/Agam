@@ -72,9 +72,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const getIdToken = useCallback(async (forceRefresh = false) => {
-    if (!user) throw new Error('Sign in to continue.')
-    return user.getIdToken(forceRefresh)
-  }, [user])
+    const currentUser = configuredAuth().currentUser
+    if (!currentUser) throw new Error('Sign in to continue.')
+    return currentUser.getIdToken(forceRefresh)
+  }, [])
 
   const value = useMemo(
     () => ({ user, loading, configured: firebaseConfigured, signUp, signIn, signInWithGoogle, resetPassword, signOut, getIdToken }),

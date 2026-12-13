@@ -1,6 +1,6 @@
 import importlib
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 from sqlalchemy import create_engine
@@ -14,9 +14,10 @@ from src.util.firebase_auth import InvalidFirebaseToken
 
 
 class FakeWebSocket:
-    def __init__(self, token="valid-token"):
+    def __init__(self, token="valid-token", messages=None):
         self.headers = {"origin": "http://localhost:5173"}
         self.token = token
+        self.messages = messages or []
         self.accepted = False
         self.sent = []
         self.closed = None
@@ -34,8 +35,8 @@ class FakeWebSocket:
         self.closed = (code, reason)
 
     async def iter_json(self):
-        if False:
-            yield None
+        for message in self.messages:
+            yield message
         raise WebSocketDisconnect(code=1000)
 
 
@@ -66,6 +67,7 @@ class WebChatLifecycleTests(unittest.IsolatedAsyncioTestCase):
         async def run_inline(func, *args, **kwargs):
             return func(*args, **kwargs)
 
+        self.process_message = AsyncMock()
         self.patches = [
             patch.object(self.server, "get_engine", return_value=self.engine),
             patch.object(self.server, "run_in_threadpool", side_effect=run_inline),
@@ -74,6 +76,7 @@ class WebChatLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 "verify_firebase_id_token",
                 return_value={"uid": "user-a"},
             ),
+            patch.object(self.server, "process_message", new=self.process_message),
         ]
         for item in self.patches:
             item.start()
@@ -85,7 +88,7 @@ class WebChatLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_websocket_reconnect_authenticates_same_persisted_conversation(self):
         for _ in range(2):
-            socket = FakeWebSocket()
+            socket = FakeWebSocket(messages=[{"content": "Continue my search"}])
             await self.server.websocket_endpoint(
                 socket, "agam", str(self.conversation_id), graph=None
             )
@@ -95,6 +98,11 @@ class WebChatLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
         with Session(self.engine) as session:
             self.assertIsNotNone(session.get(Conversation, self.conversation_id))
+        self.assertEqual(self.process_message.await_count, 2)
+        self.assertEqual(
+            [call.args for call in self.server.verify_firebase_id_token.call_args_list],
+            [("valid-token", "websocket"), ("valid-token", "websocket")],
+        )
 
     async def test_websocket_rejects_missing_conversation_before_auth_ack(self):
         socket = FakeWebSocket()

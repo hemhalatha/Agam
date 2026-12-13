@@ -16,6 +16,9 @@ let auth: Auth | null = null
 
 if (firebaseConfigured) {
   const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig)
+  if (app.options.projectId !== firebaseConfig.projectId) {
+    throw new Error('The initialized Firebase app does not match VITE_FIREBASE_PROJECT_ID.')
+  }
   auth = getAuth(app)
 }
 

@@ -134,7 +134,7 @@ async def websocket_endpoint(
 
     try:
         decoded_token = await run_in_threadpool(
-            verify_firebase_id_token, auth_message["idToken"]
+            verify_firebase_id_token, auth_message["idToken"], "websocket"
         )
     except InvalidFirebaseToken:
         await websocket.close(code=4401, reason="Invalid session")
