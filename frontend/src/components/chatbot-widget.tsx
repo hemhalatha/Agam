@@ -27,6 +27,7 @@ type ChatbotWidgetProps = {
   userId: string
   conversationId: string
   getIdToken: (forceRefresh?: boolean) => Promise<string>
+  onAuthExpired: () => void | Promise<void>
   isOpen: boolean
   starterMessage: string | null
   onOpenChange: (isOpen: boolean) => void
@@ -49,6 +50,7 @@ export default function ChatbotWidget({
   userId,
   conversationId,
   getIdToken,
+  onAuthExpired,
   isOpen,
   starterMessage,
   onOpenChange,
@@ -80,8 +82,7 @@ export default function ChatbotWidget({
     const loadConversation = async () => {
       let canOpen = false
       try {
-        const token = await getIdToken()
-        const conversation = await getConversation(token, conversationId)
+        const conversation = await getConversation(getIdToken, conversationId, onAuthExpired)
         if (!active) return
         setMessages(conversation.messages.map((message) => ({
           id: message.id,
@@ -107,7 +108,7 @@ export default function ChatbotWidget({
 
     void loadConversation()
     return () => { active = false }
-  }, [conversationId, getIdToken, historyRetry, userId])
+  }, [conversationId, getIdToken, historyRetry, onAuthExpired, userId])
 
   useEffect(() => {
     if (!isOpen) return
@@ -134,6 +135,8 @@ export default function ChatbotWidget({
     if (!isOpen || historyStatus !== 'ready' || loadedConversationId !== conversationId) return
 
     let shouldReconnect = true
+    let reconnectAttempts = 0
+    const maxReconnectAttempts = 3
     let reconnectTimer: number | undefined
 
     const connect = () => {
@@ -171,6 +174,7 @@ export default function ChatbotWidget({
         }
 
         if (data.type === 'authenticated') {
+          reconnectAttempts = 0
           setSocketStatus('ready')
           setIsTyping(false)
         } else if (data.type === 'bot_response' || data.type === 'error') {
@@ -198,19 +202,36 @@ export default function ChatbotWidget({
         if (socketRef.current === socket) socketRef.current = null
         if (event.code === 4401 || event.code === 4403) {
           setSocketStatus('error')
+          if (event.code === 4401) void onAuthExpired()
           setMessages((previous) => [
             ...previous,
             {
               id: uuidv4(),
               text: event.code === 4401
-                ? 'Your sign-in session could not be verified. Close chat and sign in again.'
-                : 'This site is not authorized to connect to Agam chat.',
+                ? 'Your sign-in session could not be verified. Please sign in again.'
+                : 'You do not have access to this conversation.',
               sender: 'bot',
             },
           ])
+        } else if (event.code === 4404) {
+          setSocketStatus('error')
+          setMessages((previous) => [
+            ...previous,
+            { id: uuidv4(), text: 'This conversation no longer exists. Start a new chat to continue.', sender: 'bot' },
+          ])
         } else if (event.code !== 1000 && event.code !== 4001 && event.code !== 4002 && shouldReconnect) {
-          setSocketStatus('reconnecting')
-          reconnectTimer = window.setTimeout(connect, 3000)
+          if (reconnectAttempts < maxReconnectAttempts) {
+            const delay = Math.min(1000 * (2 ** reconnectAttempts), 8000)
+            reconnectAttempts += 1
+            setSocketStatus('reconnecting')
+            reconnectTimer = window.setTimeout(connect, delay)
+          } else {
+            setSocketStatus('error')
+            setMessages((previous) => [
+              ...previous,
+              { id: uuidv4(), text: 'Chat could not reconnect. Check your connection and reopen chat to try again.', sender: 'bot' },
+            ])
+          }
         } else {
           setSocketStatus('disconnected')
         }
@@ -231,7 +252,7 @@ export default function ChatbotWidget({
       setIsTyping(false)
       setSocketStatus('disconnected')
     }
-  }, [conversationId, getIdToken, historyStatus, isOpen, loadedConversationId, userId, websiteId])
+  }, [conversationId, getIdToken, historyStatus, isOpen, loadedConversationId, onAuthExpired, userId, websiteId])
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth' })

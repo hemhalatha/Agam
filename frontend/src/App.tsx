@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ArrowRight, Heart, History, LogOut, MapPin, MessageCircle, Sparkles } from 'lucide-react'
-import { v4 as uuidv4 } from 'uuid'
 import './App.css'
 import ChatbotWidget from './components/chatbot-widget'
 import AuthDialog from './components/auth-dialog'
@@ -8,6 +7,11 @@ import ConversationHistoryPanel from './components/conversation-history-panel'
 import { AuthProvider } from './context/auth-provider'
 import { useAuth } from './context/use-auth'
 import WishlistPanel from './components/wishlist-panel'
+import {
+  createConversation,
+  getConversation,
+  ConversationApiError,
+} from './lib/conversation-api'
 import {
   getWishlistItems,
   removeWishlistItem,
@@ -30,7 +34,8 @@ function AgamHome() {
   const { user, loading, signOut, getIdToken } = useAuth()
   const userId = user?.uid
   const userIdRef = useRef(userId)
-  const pendingConversationIdRef = useRef<string | null>(null)
+  const conversationInitializationRef = useRef<{ userId: string; promise: Promise<string | null> } | null>(null)
+  const openingConversationRef = useRef<{ userId: string; promise: Promise<string> } | null>(null)
   userIdRef.current = userId
   const [isChatOpen, setIsChatOpen] = useState(false)
   const [isAuthOpen, setIsAuthOpen] = useState(false)
@@ -38,59 +43,117 @@ function AgamHome() {
   const [isHistoryOpen, setIsHistoryOpen] = useState(false)
   const [historyReturnToChat, setHistoryReturnToChat] = useState(false)
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null)
+  const [activeConversationUserId, setActiveConversationUserId] = useState<string | null>(null)
   const [continueToChat, setContinueToChat] = useState(false)
   const [starterMessage, setStarterMessage] = useState<string | null>(null)
   const [wishlistItems, setWishlistItems] = useState<SavedProperty[]>([])
   const [wishlistLoading, setWishlistLoading] = useState(false)
   const [wishlistError, setWishlistError] = useState<string | null>(null)
+  const [conversationError, setConversationError] = useState<string | null>(null)
   const [wishlistHasMore, setWishlistHasMore] = useState(false)
 
-  useEffect(() => {
-    if (!userId) {
-      setActiveConversationId(null)
-      return
-    }
-
-    const storageKey = `agam.activeConversationId.v1.${userId}`
-    let storedId: string | null = null
-    try {
-      storedId = localStorage.getItem(storageKey)
-    } catch {
-      // Create a fresh in-memory conversation when browser storage is unavailable.
-    }
-    const pendingId = pendingConversationIdRef.current
-    pendingConversationIdRef.current = null
-    const nextId = pendingId || storedId || uuidv4()
-    setActiveConversationId(nextId)
-    if (pendingId || !storedId) {
-      try {
-        localStorage.setItem(storageKey, nextId)
-      } catch {
-        // The server still scopes conversations to the verified Firebase user.
-      }
-    }
-  }, [userId])
-
-  const rememberConversationId = (conversationId: string) => {
+  const rememberConversationId = useCallback((conversationId: string) => {
+    openingConversationRef.current = null
     setActiveConversationId(conversationId)
-    if (!userId) {
-      pendingConversationIdRef.current = conversationId
-      return
-    }
+    setActiveConversationUserId(userId ?? null)
+    if (!userId) return
     try {
       localStorage.setItem(`agam.activeConversationId.v1.${userId}`, conversationId)
     } catch {
       // Saved conversations remain accessible through the backend history API.
     }
-  }
+  }, [userId])
+
+  const resolveStoredConversation = useCallback(async (): Promise<string | null> => {
+    if (!userId) return null
+    const storageKey = `agam.activeConversationId.v1.${userId}`
+    let storedId: string | null = null
+    try { storedId = localStorage.getItem(storageKey) } catch { /* Browser storage is optional. */ }
+    if (!storedId) return null
+    try {
+      await getConversation(getIdToken, storedId, signOut)
+      return storedId
+    } catch (error) {
+      if (!(error instanceof ConversationApiError) || error.status !== 404) throw error
+      try { localStorage.removeItem(storageKey) } catch { /* Browser storage is optional. */ }
+      return null
+    }
+  }, [getIdToken, signOut, userId])
+
+  useEffect(() => {
+    if (!userId) {
+      setActiveConversationId(null)
+      setActiveConversationUserId(null)
+      conversationInitializationRef.current = null
+      openingConversationRef.current = null
+      return
+    }
+
+    let active = true
+    if (conversationInitializationRef.current?.userId !== userId) {
+      conversationInitializationRef.current = { userId, promise: resolveStoredConversation() }
+    }
+    void conversationInitializationRef.current.promise
+      .then((conversationId) => {
+        if (active) {
+          if (conversationId) rememberConversationId(conversationId)
+          else {
+            setActiveConversationId(null)
+            setActiveConversationUserId(null)
+          }
+        }
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          conversationInitializationRef.current = null
+          setConversationError(error instanceof Error ? error.message : 'Could not start a chat.')
+        }
+      })
+    return () => { active = false }
+  }, [rememberConversationId, resolveStoredConversation, userId])
+
+  useEffect(() => {
+    if (!isChatOpen || !userId) return
+    if (activeConversationId && activeConversationUserId === userId) return
+
+    let active = true
+    if (conversationInitializationRef.current?.userId !== userId) {
+      conversationInitializationRef.current = { userId, promise: resolveStoredConversation() }
+    }
+    const initialization = conversationInitializationRef.current
+    if (openingConversationRef.current?.userId !== userId) {
+      openingConversationRef.current = {
+        userId,
+        promise: initialization.promise.then(async (existingId) => {
+          if (existingId) return existingId
+          const created = await createConversation(getIdToken, signOut)
+          return created.id
+        }),
+      }
+    }
+    void openingConversationRef.current.promise
+      .then((conversationId) => {
+        if (active) {
+          rememberConversationId(conversationId)
+          setConversationError(null)
+        }
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          openingConversationRef.current = null
+          conversationInitializationRef.current = null
+          setConversationError(error instanceof Error ? error.message : 'Could not start a chat.')
+        }
+      })
+    return () => { active = false }
+  }, [activeConversationId, activeConversationUserId, getIdToken, isChatOpen, rememberConversationId, resolveStoredConversation, signOut, userId])
 
   const loadWishlist = useCallback(async (offset = 0) => {
     if (!userId) return
     const requestedUserId = userId
     setWishlistLoading(true)
     try {
-      const token = await getIdToken()
-      const page = await getWishlistItems(token, 100, offset)
+      const page = await getWishlistItems(getIdToken, 100, offset, signOut)
       if (userIdRef.current !== requestedUserId) return
       setWishlistItems((previous) => offset === 0 ? page.data : [...previous, ...page.data])
       setWishlistHasMore(page.meta.has_more)
@@ -101,7 +164,7 @@ function AgamHome() {
     } finally {
       if (userIdRef.current === requestedUserId) setWishlistLoading(false)
     }
-  }, [getIdToken, userId])
+  }, [getIdToken, signOut, userId])
 
   useEffect(() => {
     setWishlistItems([])
@@ -115,8 +178,7 @@ function AgamHome() {
 
   const handleSaveProperty = async (property: PropertyListing) => {
     const requestedUserId = userId
-    const token = await getIdToken()
-    const saved = await saveWishlistItem(token, property)
+    const saved = await saveWishlistItem(getIdToken, property, signOut)
     if (userIdRef.current !== requestedUserId) return
     setWishlistItems((previous) => {
       const isAlreadySaved = previous.some((item) => item.id === saved.id)
@@ -127,8 +189,7 @@ function AgamHome() {
 
   const handleRemoveProperty = async (property: SavedProperty) => {
     const requestedUserId = userId
-    const token = await getIdToken()
-    await removeWishlistItem(token, property.id)
+    await removeWishlistItem(getIdToken, property.id, signOut)
     if (userIdRef.current !== requestedUserId) return
     setWishlistItems((previous) => previous.filter((item) => item.id !== property.id))
     setWishlistError(null)
@@ -143,7 +204,6 @@ function AgamHome() {
       setContinueToChat(true)
       setIsAuthOpen(true)
     } else {
-      if (prompt || !activeConversationId) rememberConversationId(uuidv4())
       setIsChatOpen(true)
     }
   }
@@ -151,7 +211,6 @@ function AgamHome() {
   const handleAuthenticated = () => {
     setIsAuthOpen(false)
     if (continueToChat) {
-      if (!activeConversationId) rememberConversationId(uuidv4())
       setIsChatOpen(true)
     }
     setContinueToChat(false)
@@ -170,12 +229,18 @@ function AgamHome() {
     setHistoryReturnToChat(false)
   }
 
-  const startNewConversation = () => {
-    rememberConversationId(uuidv4())
-    setStarterMessage(null)
-    setHistoryReturnToChat(false)
-    setIsHistoryOpen(false)
-    setIsChatOpen(true)
+  const startNewConversation = async () => {
+    try {
+      const created = await createConversation(getIdToken, signOut)
+      rememberConversationId(created.id)
+      setConversationError(null)
+      setStarterMessage(null)
+      setHistoryReturnToChat(false)
+      setIsHistoryOpen(false)
+      setIsChatOpen(true)
+    } catch (error) {
+      setConversationError(error instanceof Error ? error.message : 'Could not start a new chat.')
+    }
   }
 
   const selectConversation = (conversationId: string) => {
@@ -188,7 +253,13 @@ function AgamHome() {
 
   const handleConversationDeleted = (conversationId: string) => {
     if (conversationId === activeConversationId) {
-      rememberConversationId(uuidv4())
+      openingConversationRef.current = null
+      conversationInitializationRef.current = userId
+        ? { userId, promise: Promise.resolve(null) }
+        : null
+      setActiveConversationId(null)
+      setActiveConversationUserId(null)
+      try { localStorage.removeItem(`agam.activeConversationId.v1.${userId}`) } catch { /* Browser storage is optional. */ }
       setStarterMessage(null)
     }
   }
@@ -248,6 +319,7 @@ function AgamHome() {
       </header>
 
       <main id="home" className="hero">
+        {conversationError && <p role="alert" className="wishlist-error">{conversationError}</p>}
         <section className="hero-copy" aria-labelledby="hero-title">
           <p className="eyebrow"><Sparkles size={15} aria-hidden="true" /> HOME, ON YOUR TERMS</p>
           <h1 id="hero-title">Find a place<br />that feels like <em>yours.</em></h1>
@@ -282,12 +354,13 @@ function AgamHome() {
         <span>Less searching. More finding.</span>
       </footer>
 
-      {user && activeConversationId && (
+      {user && activeConversationId && activeConversationUserId === user.uid && (
         <ChatbotWidget
           websiteId="agam"
           userId={user.uid}
           conversationId={activeConversationId}
           getIdToken={getIdToken}
+          onAuthExpired={signOut}
           isOpen={isChatOpen}
           starterMessage={starterMessage}
           onOpenChange={setIsChatOpen}
@@ -312,6 +385,7 @@ function AgamHome() {
       {user && isHistoryOpen && (
         <ConversationHistoryPanel
           getIdToken={getIdToken}
+          onAuthExpired={signOut}
           onClose={closeHistory}
           onNewChat={startNewConversation}
           onSelect={selectConversation}

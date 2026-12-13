@@ -9,6 +9,7 @@ import {
 
 type ConversationHistoryPanelProps = {
   getIdToken: (forceRefresh?: boolean) => Promise<string>
+  onAuthExpired: () => void | Promise<void>
   onClose: () => void
   onNewChat: () => void
   onSelect: (conversationId: string) => void
@@ -19,6 +20,7 @@ const PAGE_SIZE = 50
 
 export default function ConversationHistoryPanel({
   getIdToken,
+  onAuthExpired,
   onClose,
   onNewChat,
   onSelect,
@@ -38,8 +40,7 @@ export default function ConversationHistoryPanel({
     else setLoadingMore(true)
     setError(null)
     try {
-      const token = await getIdToken()
-      const page = await getConversations(token, PAGE_SIZE, nextOffset)
+      const page = await getConversations(getIdToken, PAGE_SIZE, nextOffset, onAuthExpired)
       setItems((previous) => isFirstPage ? page.data : [...previous, ...page.data])
       setOffset(nextOffset + page.data.length)
       setHasMore(page.meta.has_more)
@@ -49,7 +50,7 @@ export default function ConversationHistoryPanel({
       setLoading(false)
       setLoadingMore(false)
     }
-  }, [getIdToken])
+  }, [getIdToken, onAuthExpired])
 
   useEffect(() => {
     void loadPage()
@@ -70,8 +71,7 @@ export default function ConversationHistoryPanel({
     setDeletingId(conversation.id)
     setError(null)
     try {
-      const token = await getIdToken()
-      await deleteConversation(token, conversation.id)
+      await deleteConversation(getIdToken, conversation.id, onAuthExpired)
       setItems((previous) => previous.filter((item) => item.id !== conversation.id))
       onDeleted(conversation.id)
     } catch (cause) {

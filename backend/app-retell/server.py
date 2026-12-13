@@ -13,6 +13,8 @@ from fastapi import FastAPI, Request, WebSocket, Depends, Response, WebSocketDis
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.concurrency import run_in_threadpool
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 from langchain_core.messages import HumanMessage, ToolMessage
 from concurrent.futures import TimeoutError as ConnectionTimeoutError
 from .custom_types import (
@@ -24,6 +26,8 @@ from .voice_llm_client import VoiceLlmClient
 from src.graph import create_graph
 from src.api.conversations import router as conversations_router
 from src.api.wishlist import router as wishlist_router
+from src.conversations.models import Conversation
+from src.db import get_engine
 from src.util.channel_config import calling_enabled, messaging_enabled
 from src.util.firebase_auth import (
     FirebaseAuthConfigurationError,
@@ -145,6 +149,31 @@ async def websocket_endpoint(
         return
 
     user_id = decoded_token["uid"]
+
+    def conversation_access() -> str:
+        with Session(get_engine()) as session:
+            conversation = session.scalar(
+                select(Conversation).where(
+                    Conversation.id == uuid.UUID(normalized_thread_id)
+                )
+            )
+            if conversation is None:
+                return "missing"
+            return "owned" if conversation.user_id == user_id else "forbidden"
+
+    try:
+        access = await run_in_threadpool(conversation_access)
+    except Exception as error:
+        logger.error("Web chat conversation validation failed (%s).", type(error).__name__)
+        await websocket.close(code=1011, reason="Conversation storage unavailable")
+        return
+    if access == "missing":
+        await websocket.close(code=4404, reason="Conversation not found")
+        return
+    if access == "forbidden":
+        await websocket.close(code=4403, reason="Conversation access denied")
+        return
+
     await websocket.send_json({"type": "authenticated"})
 
     config = {

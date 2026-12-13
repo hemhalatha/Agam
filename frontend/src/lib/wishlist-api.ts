@@ -1,3 +1,5 @@
+import { authenticatedFetch, type IdTokenProvider } from './authenticated-fetch'
+
 export type PropertyListing = {
   title: string
   url: string
@@ -74,31 +76,6 @@ const backendHttpUrl = (import.meta.env.VITE_BACKEND_WS_URL ?? 'ws://127.0.0.1:8
   .replace(/^wss:/i, 'https:')
   .replace(/^ws:/i, 'http:')
 
-async function request<T>(path: string, token: string, init: RequestInit = {}): Promise<T> {
-  const response = await fetch(`${backendHttpUrl}${path}`, {
-    ...init,
-    headers: {
-      Authorization: `Bearer ${token}`,
-      ...(init.body ? { 'Content-Type': 'application/json' } : {}),
-      ...init.headers,
-    },
-  })
-
-  if (!response.ok) {
-    let message = 'Wishlist request failed. Please try again.'
-    try {
-      const payload = await response.json() as { detail?: unknown }
-      if (typeof payload.detail === 'string') message = payload.detail
-    } catch {
-      // Keep the user-facing fallback when the server returns no JSON body.
-    }
-    throw new Error(message)
-  }
-
-  if (response.status === 204) return undefined as T
-  return response.json() as Promise<T>
-}
-
 export function canonicalizeListingUrl(value: string): string {
   const url = new URL(value)
   url.hash = ''
@@ -110,21 +87,24 @@ export function canonicalizeListingUrl(value: string): string {
 }
 
 export async function getWishlistItems(
-  token: string,
+  getIdToken: IdTokenProvider,
   limit = 100,
   offset = 0,
+  onAuthExpired?: () => void | Promise<void>,
 ): Promise<WishlistPage> {
   const query = new URLSearchParams({ limit: String(limit), offset: String(offset) })
-  return request<WishlistPage>(`/api/v1/wishlist/items?${query}`, token)
+  return authenticatedFetch(backendHttpUrl, `/api/v1/wishlist/items?${query}`, getIdToken, {}, 'Wishlist request failed. Please try again.', onAuthExpired)
 }
 
 export async function saveWishlistItem(
-  token: string,
+  getIdToken: IdTokenProvider,
   property: PropertyListing,
+  onAuthExpired?: () => void | Promise<void>,
 ): Promise<SavedProperty> {
-  const response = await request<{ data: SavedProperty }>(
+  const response = await authenticatedFetch<{ data: SavedProperty }>(
+    backendHttpUrl,
     '/api/v1/wishlist/items',
-    token,
+    getIdToken,
     {
       method: 'POST',
       body: JSON.stringify({
@@ -141,12 +121,16 @@ export async function saveWishlistItem(
           : null,
       }),
     },
+    'Wishlist request failed. Please try again.',
+    onAuthExpired,
   )
   return response.data
 }
 
-export function removeWishlistItem(token: string, id: string): Promise<void> {
-  return request<void>(`/api/v1/wishlist/items/${encodeURIComponent(id)}`, token, {
-    method: 'DELETE',
-  })
+export function removeWishlistItem(
+  getIdToken: IdTokenProvider,
+  id: string,
+  onAuthExpired?: () => void | Promise<void>,
+): Promise<void> {
+  return authenticatedFetch(backendHttpUrl, `/api/v1/wishlist/items/${encodeURIComponent(id)}`, getIdToken, { method: 'DELETE' }, 'Wishlist request failed. Please try again.', onAuthExpired)
 }
