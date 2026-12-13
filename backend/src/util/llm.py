@@ -17,6 +17,7 @@ logger = logging.getLogger(__name__)
 GEMINI_OPENAI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 _cooldown_lock = threading.Lock()
 _groq_cooldown_until = 0.0
+_fallback_disabled = False
 
 
 def create_chat_model() -> ChatOpenAI:
@@ -42,7 +43,7 @@ def create_fallback_chat_model() -> ChatOpenAI | None:
     }:
         return None
 
-    api_key = os.getenv("GEMINI_API_KEY")
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
     if not api_key:
         return None
 
@@ -72,6 +73,71 @@ def _error_details(error: Exception) -> tuple[int | None, str | None]:
             if isinstance(code, str):
                 return status_code, code
     return status_code, None
+
+
+def _is_invalid_fallback_credentials(error: Exception) -> bool:
+    """Detect a Gemini API key rejection without exposing the key or response."""
+    if getattr(error, "status_code", None) != 400:
+        return False
+    body = getattr(error, "body", None)
+    if not isinstance(body, dict):
+        response = getattr(error, "response", None)
+        try:
+            body = response.json() if response is not None else None
+        except (AttributeError, ValueError):
+            body = None
+    if not isinstance(body, dict):
+        return False
+    payload = body.get("error", body)
+    if not isinstance(payload, dict):
+        return False
+    message = str(payload.get("message", "")).casefold()
+    if "valid api key" in message or "api key not valid" in message:
+        return True
+    details = payload.get("details", [])
+    return isinstance(details, list) and any(
+        isinstance(item, dict)
+        and item.get("reason") == "API_KEY_INVALID"
+        for item in details
+    )
+
+
+def _is_fallback_disabled() -> bool:
+    with _cooldown_lock:
+        return _fallback_disabled
+
+
+def _disable_fallback_after_auth_error() -> None:
+    global _fallback_disabled, _groq_cooldown_until
+    with _cooldown_lock:
+        _fallback_disabled = True
+        # Stop routing every request to a credential that Google rejected.
+        # The primary provider can be tried again immediately.
+        _groq_cooldown_until = 0.0
+    logger.error(
+        "Gemini fallback disabled because Google rejected its API key; "
+        "check GEMINI_API_KEY and restart the backend after correcting it."
+    )
+
+
+def _invoke_fallback(fallback: Runnable, input: Any, config: RunnableConfig) -> Any:
+    try:
+        return fallback.invoke(input, config=config)
+    except Exception as error:
+        if _is_invalid_fallback_credentials(error):
+            _disable_fallback_after_auth_error()
+        raise
+
+
+async def _ainvoke_fallback(
+    fallback: Runnable, input: Any, config: RunnableConfig
+) -> Any:
+    try:
+        return await fallback.ainvoke(input, config=config)
+    except Exception as error:
+        if _is_invalid_fallback_credentials(error):
+            _disable_fallback_after_auth_error()
+        raise
 
 
 def _is_retryable_groq_failure(error: Exception) -> tuple[bool, bool, str]:
@@ -122,12 +188,12 @@ def with_provider_fallback(
         return primary
 
     def invoke_with_fallback(input: Any, config: RunnableConfig) -> Any:
-        if _is_groq_in_cooldown():
+        if _is_groq_in_cooldown() and not _is_fallback_disabled():
             logger.warning(
                 "LLM fallback | operation=%s | provider=gemini | reason=groq_cooldown",
                 operation,
             )
-            return fallback.invoke(input, config=config)
+            return _invoke_fallback(fallback, input, config)
 
         try:
             return primary.invoke(input, config=config)
@@ -143,26 +209,30 @@ def with_provider_fallback(
                     operation,
                     type(error).__name__,
                 )
-                return fallback.invoke(input, config=config)
+                if _is_fallback_disabled():
+                    raise
+                return _invoke_fallback(fallback, input, config)
             if not eligible:
                 raise
             if quota_limited:
                 _start_groq_cooldown()
+            if _is_fallback_disabled():
+                raise
             logger.warning(
                 "LLM fallback | operation=%s | provider=gemini | reason=%s | error=%s",
                 operation,
                 reason,
                 type(error).__name__,
             )
-            return fallback.invoke(input, config=config)
+            return _invoke_fallback(fallback, input, config)
 
     async def ainvoke_with_fallback(input: Any, config: RunnableConfig) -> Any:
-        if _is_groq_in_cooldown():
+        if _is_groq_in_cooldown() and not _is_fallback_disabled():
             logger.warning(
                 "LLM fallback | operation=%s | provider=gemini | reason=groq_cooldown",
                 operation,
             )
-            return await fallback.ainvoke(input, config=config)
+            return await _ainvoke_fallback(fallback, input, config)
 
         try:
             return await primary.ainvoke(input, config=config)
@@ -178,18 +248,22 @@ def with_provider_fallback(
                     operation,
                     type(error).__name__,
                 )
-                return await fallback.ainvoke(input, config=config)
+                if _is_fallback_disabled():
+                    raise
+                return await _ainvoke_fallback(fallback, input, config)
             if not eligible:
                 raise
             if quota_limited:
                 _start_groq_cooldown()
+            if _is_fallback_disabled():
+                raise
             logger.warning(
                 "LLM fallback | operation=%s | provider=gemini | reason=%s | error=%s",
                 operation,
                 reason,
                 type(error).__name__,
             )
-            return await fallback.ainvoke(input, config=config)
+            return await _ainvoke_fallback(fallback, input, config)
 
     return RunnableLambda(
         invoke_with_fallback,
