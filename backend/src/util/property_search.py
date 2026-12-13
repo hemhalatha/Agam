@@ -7,7 +7,9 @@ from urllib.parse import unquote, urlsplit, urlunsplit
 
 from tavily import TavilyClient
 
-PROPERTY_SEARCH_CANDIDATE_LIMIT = 20
+PROPERTY_SEARCH_CANDIDATE_LIMIT = 40
+PROPERTY_SEARCH_CATEGORY_PAGE_LIMIT = 3
+PROPERTY_SEARCH_DIRECT_LISTING_LIMIT = 15
 PROPERTY_SEARCH_PREFERRED_DOMAINS = (
     "99acres.com",
     "magicbricks.com",
@@ -55,50 +57,80 @@ def search_properties(
         search_client = client if client is not None else TavilyClient(api_key=key)
         query_results = []
         successful_searches = 0
-        for search_query, domains in zip(
-            (query, alternate_query), PROPERTY_SEARCH_DOMAIN_GROUPS
-        ):
-            try:
-                response = search_client.search(
-                    query=search_query,
-                    search_depth="advanced",
-                    max_results=10,
-                    country="india",
-                    include_domains=domains,
-                    include_domains_mode="prefer",
-                    include_answer=False,
-                )
-                successful_searches += 1
-                query_results.append(_normalize_results(response))
-            except Exception as error:
-                logger.warning(
-                    "Property search failed for a domain group; keeping other results (error=%s).",
-                    type(error).__name__,
-                )
+        for search_query in (query, alternate_query):
+            for domains in PROPERTY_SEARCH_DOMAIN_GROUPS:
+                try:
+                    response = search_client.search(
+                        query=search_query,
+                        search_depth="advanced",
+                        max_results=20,
+                        country="india",
+                        include_domains=domains,
+                        include_domains_mode="prefer",
+                        include_answer=False,
+                    )
+                    raw_results = (
+                        response.get("results", [])
+                        if isinstance(response, dict)
+                        else []
+                    )
+                    normalized_results = _normalize_results(response)
+                    successful_searches += 1
+                    query_results.append(normalized_results)
+                    logger.info(
+                        "Property search query | raw_results=%s | valid_unique_results=%s | domain_group=%s",
+                        len(raw_results) if isinstance(raw_results, list) else 0,
+                        len(normalized_results),
+                        ",".join(domains),
+                    )
+                except Exception as error:
+                    logger.warning(
+                        "Property search failed for a domain group; keeping other results (error=%s).",
+                        type(error).__name__,
+                    )
         if successful_searches == 0:
             raise PropertySearchUnavailable(
                 "The property search provider is unavailable."
             )
         results = _merge_results(*query_results)
+        result_page_count = sum(len(result_set) for result_set in query_results)
     except Exception as error:
         if isinstance(error, PropertySearchUnavailable):
             raise
         raise PropertySearchUnavailable("The property search provider is unavailable.") from error
 
+    logger.info(
+        "Property search discovery | successful_queries=%s | query_results=%s | unique_pages=%s",
+        successful_searches,
+        result_page_count,
+        len(results),
+    )
     results = _extract_listing_pages(search_client, results)
-    return results + discover_individual_property_pages(search_client, results)
+    direct_pages = discover_individual_property_pages(search_client, results)
+    combined_results = _merge_results(results, direct_pages)
+    logger.info(
+        "Property search candidates | retrieved_pages=%s | direct_pages=%s | unique_candidates=%s",
+        len(results),
+        len(direct_pages),
+        len(combined_results),
+    )
+    return combined_results
 
 
 def discover_individual_property_pages(
     client: Any,
     category_results: List[Dict[str, Any]],
-    category_limit: int = 1,
-    listing_limit: int = 5,
+    category_limit: int = PROPERTY_SEARCH_CATEGORY_PAGE_LIMIT,
+    listing_limit: int = PROPERTY_SEARCH_DIRECT_LISTING_LIMIT,
 ) -> List[Dict[str, Any]]:
     """Map a small number of portal result pages to their direct listing pages."""
     if not callable(getattr(client, "map", None)) or not callable(
         getattr(client, "extract", None)
     ):
+        return []
+    category_limit = max(0, min(category_limit, PROPERTY_SEARCH_CATEGORY_PAGE_LIMIT))
+    listing_limit = max(0, min(listing_limit, PROPERTY_SEARCH_DIRECT_LISTING_LIMIT))
+    if not category_limit or not listing_limit:
         return []
 
     mapped_urls = []
@@ -107,7 +139,7 @@ def discover_individual_property_pages(
     for category in category_results:
         if not _is_category_search_result(category.get("title", ""), category.get("url", "")):
             continue
-        if attempted_pages >= max(0, min(category_limit, 2)):
+        if attempted_pages >= category_limit:
             break
         attempted_pages += 1
         source_url = category["url"]
@@ -119,7 +151,7 @@ def discover_individual_property_pages(
                 url=source_url,
                 max_depth=1,
                 max_breadth=20,
-                limit=30,
+                limit=50,
                 instructions=(
                     "Find the individual property detail pages linked from the results. "
                     "Exclude search, filter, project, and category pages."
@@ -320,7 +352,7 @@ def _extract_listing_pages(
         result["url"]
         for result in results
         if _is_preferred_listing_url(result["url"])
-    ][:10]
+    ][:PROPERTY_SEARCH_DIRECT_LISTING_LIMIT]
     if not urls or not hasattr(client, "extract"):
         return results
 
@@ -381,7 +413,8 @@ def resolve_individual_listing_urls(
         return {}
     search_client = client if client is not None else TavilyClient(api_key=key)
     resolved: Dict[str, Dict[str, str]] = {}
-    for candidate in candidates[: max(0, min(limit, 5))]:
+    bounded_limit = max(0, min(limit, PROPERTY_SEARCH_DIRECT_LISTING_LIMIT))
+    for candidate in candidates[:bounded_limit]:
         title = str(candidate.get("title") or "").strip()
         candidate_key = str(candidate.get("candidate_id") or title)
         source_url = str(candidate.get("source_url") or "").strip()
@@ -451,7 +484,7 @@ def resolve_individual_listing_urls(
             break
     logger.info(
         "Property listing URL resolution | attempted=%s | resolved=%s",
-        min(len(candidates), max(0, min(limit, 5))),
+        min(len(candidates), bounded_limit),
         len(resolved),
     )
     return resolved

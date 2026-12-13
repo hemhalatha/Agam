@@ -216,7 +216,7 @@ _CATEGORY_PAGE_TITLE = re.compile(
     r"(?:in|for sale|for rent)\b",
     re.IGNORECASE,
 )
-_MAX_VERIFIED_PROPERTY_RESULTS = 5
+_MAX_VERIFIED_PROPERTY_RESULTS = 15
 _MAX_CANDIDATE_TEXT_LENGTH = 1800
 _NON_LOCALITY_NAMES = {"india", "bharat"}
 
@@ -1227,8 +1227,11 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
             else:
                 unverified_property_results.append(item)
         property_results = property_results[:_MAX_VERIFIED_PROPERTY_RESULTS]
+        remaining_candidate_slots = max(
+            0, _MAX_VERIFIED_PROPERTY_RESULTS - len(property_results)
+        )
         unverified_property_results = unverified_property_results[
-            :_MAX_VERIFIED_PROPERTY_RESULTS
+            :remaining_candidate_slots
         ]
         all_property_results = property_results + unverified_property_results
 
@@ -1242,13 +1245,15 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
             else "ok"
         )
         logger.info(
-            "Property search verification | retrieved=%s | extraction_status=%s | individual_candidates=%s | candidate_rejected=%s | matching_constraints=%s | rejected=%s",
+            "Property search stages | retrieved_pages=%s | extraction_status=%s | individual_candidates=%s | listing_extraction_rejected=%s | constraint_outcomes=%s | verified=%s | partially_verified=%s | returned=%s",
             len(results),
             extraction_status,
             specific_listing_count,
             dict(sorted(candidate_rejections.items())),
             len(property_results),
             dict(sorted(rejection_reasons.items())),
+            len(unverified_property_results),
+            len(all_property_results),
         )
 
         if property_results:

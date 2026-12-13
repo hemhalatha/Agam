@@ -49,6 +49,8 @@ class PropertySearchTests(unittest.TestCase):
                     }
                 ]
             },
+            {"results": []},
+            {"results": []},
         ]
 
         listings = search_properties(
@@ -69,7 +71,7 @@ class PropertySearchTests(unittest.TestCase):
         self.assertLessEqual(len(client.search.call_args_list[0].kwargs["query"]), 400)
         for call in client.search.call_args_list:
             self.assertEqual(call.kwargs["search_depth"], "advanced")
-            self.assertEqual(call.kwargs["max_results"], 10)
+            self.assertEqual(call.kwargs["max_results"], 20)
             self.assertEqual(call.kwargs["include_domains_mode"], "prefer")
             self.assertFalse(call.kwargs["include_answer"])
         self.assertEqual(
@@ -80,6 +82,7 @@ class PropertySearchTests(unittest.TestCase):
             client.search.call_args_list[1].kwargs["include_domains"],
             ("housing.com", "nobroker.in"),
         )
+        self.assertEqual(len(client.search.call_args_list), 4)
 
     def test_alternate_query_preserves_range_in_original_request(self):
         query = _build_alternate_search_query(
@@ -111,6 +114,8 @@ class PropertySearchTests(unittest.TestCase):
                     }
                 ]
             },
+            RuntimeError("third provider query unavailable"),
+            RuntimeError("fourth provider query unavailable"),
         ]
 
         listings = search_properties(
@@ -121,6 +126,29 @@ class PropertySearchTests(unittest.TestCase):
 
         self.assertEqual(len(listings), 1)
         self.assertEqual(listings[0]["url"], "https://housing.com/chennai-home")
+
+    def test_broad_search_keeps_more_than_the_old_twenty_result_ceiling(self):
+        client = Mock()
+        client.search.side_effect = [
+            {"results": [
+                {
+                    "title": f"2 BHK house for sale in Chennai {search_index}-{index}",
+                    "url": f"https://portal{search_index}.example/property/{index}",
+                    "content": "2 BHK house for sale in Chennai",
+                }
+                for index in range(20)
+            ]}
+            for search_index in range(4)
+        ]
+
+        listings = search_properties(
+            "Find a 2 BHK house for sale in Chennai",
+            {"city": "Chennai", "min_bedroom": 2, "transaction_type": "sale"},
+            client=client,
+        )
+
+        self.assertEqual(len(listings), 40)
+        self.assertEqual(client.search.call_count, 4)
 
     def test_candidate_url_resolution_ignores_categories_and_other_hosts(self):
         client = Mock()
@@ -203,6 +231,35 @@ class PropertySearchTests(unittest.TestCase):
         self.assertEqual(pages[0]["discovered_from"], source_url)
         client.extract.assert_called_once()
         self.assertEqual(client.map.call_args.kwargs["max_depth"], 1)
+
+    def test_maps_multiple_category_pages_and_returns_more_than_five_direct_listings(self):
+        categories = [
+            {
+                "title": f"Houses for sale in Chennai area {index}",
+                "url": f"https://portal.example/search/{index}",
+            }
+            for index in range(3)
+        ]
+        direct_urls = [
+            f"https://portal.example/property/{index}" for index in range(12)
+        ]
+        client = Mock()
+        client.map.side_effect = [
+            {"results": direct_urls[index * 4 : (index + 1) * 4]}
+            for index in range(3)
+        ]
+        client.extract.return_value = {
+            "results": [
+                {"url": url, "raw_content": f"Individual house listing {index}"}
+                for index, url in enumerate(direct_urls)
+            ]
+        }
+
+        pages = discover_individual_property_pages(client, categories)
+
+        self.assertEqual(len(pages), 12)
+        self.assertEqual(client.map.call_count, 3)
+        self.assertEqual({page["url"] for page in pages}, set(direct_urls))
 
     def test_reports_missing_configuration_without_calling_the_provider(self):
         with patch.dict(os.environ, {"TAVILY_API_KEY": ""}):

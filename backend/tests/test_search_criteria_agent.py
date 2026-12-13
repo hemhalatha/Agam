@@ -609,3 +609,71 @@ class SearchCriteriaAgentTests(unittest.TestCase):
                 }
             ],
         )
+
+    def test_returns_up_to_fifteen_genuine_individual_candidates(self):
+        from langchain_core.messages import AIMessage
+
+        criteria = self.agent.SearchCriteriaObject(city="Austin")
+        parser = Mock()
+        parser.invoke.return_value = criteria
+        listings = []
+        facts = []
+        for index in range(18):
+            url = f"https://listings.example/austin-home-{index}"
+            text = f"2 BHK house in Austin for sale. Listing {index}."
+            listings.append(
+                {
+                    "title": f"2 BHK house in Austin {index}",
+                    "content": text,
+                    "raw_content": text,
+                    "url": url,
+                    "retrieved_at": "2026-12-12T12:00:00+00:00",
+                    "direct_extracted": True,
+                }
+            )
+            facts.append(
+                self.agent.PropertyListingFacts(
+                    source_index=index,
+                    is_specific_listing=True,
+                    page_type="individual_listing",
+                    candidate_title=f"2 BHK house in Austin {index}",
+                    candidate_text=text,
+                    exact_location="Austin",
+                    bhk="2 BHK",
+                    transaction_type="sale",
+                    field_evidence={
+                        "exact_location": "Austin",
+                        "bhk": "2 BHK",
+                        "transaction_type": "for sale",
+                    },
+                )
+            )
+        property_parser = Mock()
+        property_parser.invoke.return_value = self.agent.PropertyListingFactsResponse(
+            listings=facts
+        )
+        state = {
+            **self.state,
+            "messages": [
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "ToSearchAgent",
+                            "args": {"request": "Homes in Austin"},
+                            "id": "search-austin-candidates",
+                        }
+                    ],
+                )
+            ],
+        }
+
+        with patch.object(self.agent, "structured_llm", parser), patch.object(
+            self.agent, "search_properties", return_value=listings
+        ), patch.object(self.agent, "listing_details_llm", property_parser):
+            result = self.agent.search_criteria_agent(state)
+
+        returned = result["property_results"]
+        self.assertEqual(len(returned), 15)
+        self.assertEqual(len({item["url"] for item in returned}), 15)
+        self.assertTrue(all(item["verification_status"] == "verified" for item in returned))
