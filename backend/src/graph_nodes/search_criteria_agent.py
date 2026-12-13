@@ -214,6 +214,7 @@ _CATEGORY_PAGE_TITLE = re.compile(
     re.IGNORECASE,
 )
 _MAX_VERIFIED_PROPERTY_RESULTS = 5
+_MAX_CANDIDATE_TEXT_LENGTH = 1800
 _NON_LOCALITY_NAMES = {"india", "bharat"}
 
 
@@ -997,9 +998,11 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
                     if facts.page_type == "irrelevant":
                         candidate_rejections["irrelevant_page"] += 1
                         continue
-                    if not candidate_text and facts.is_specific_listing and not is_category:
-                        candidate_text = full_source_text
-                    if not _text_contains_quote(full_source_text, candidate_text):
+                    if (
+                        not candidate_text
+                        or len(candidate_text) > _MAX_CANDIDATE_TEXT_LENGTH
+                        or not _text_contains_quote(full_source_text, candidate_text)
+                    ):
                         candidate_rejections["candidate_block_not_in_source"] += 1
                         continue
                     listing_url = _verified_candidate_url(
