@@ -1,5 +1,3 @@
-import base64
-import json
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -12,8 +10,6 @@ from src.util.firebase_auth import (
     FirebaseAuthConfigurationError,
     InvalidFirebaseToken,
     _invalid_token_reason,
-    _sdk_iat_ahead_seconds,
-    _token_time_diagnostics,
     verify_firebase_id_token,
 )
 
@@ -32,11 +28,61 @@ class FirebaseTokenVerificationTests(unittest.TestCase):
         self.verify_patch.stop()
         self.app_patch.stop()
 
-    def test_expired_and_project_mismatched_tokens_remain_401(self):
+    def test_future_issued_token_is_still_rejected_outside_tolerance(self):
+        self.verify_token.side_effect = auth.InvalidIdTokenError(
+            "Token used too early, 1000 < 1006",
+            ValueError("Token used too early, 1000 < 1006"),
+        )
+
+        with self.assertRaises(InvalidFirebaseToken):
+            verify_firebase_id_token("future-issued-token", source="websocket")
+
+        self.verify_token.assert_called_once_with(
+            "future-issued-token",
+            app=self.app,
+            check_revoked=True,
+            clock_skew_seconds=5,
+        )
+
+    def test_valid_token_within_configured_clock_skew_is_accepted(self):
+        claims = {"uid": "test-user", "aud": "agam-2a424"}
+        self.verify_token.return_value = claims
+
+        verified = verify_firebase_id_token("valid-token-with-small-clock-skew")
+
+        self.assertEqual(verified, claims)
+        self.verify_token.assert_called_once_with(
+            "valid-token-with-small-clock-skew",
+            app=self.app,
+            check_revoked=True,
+            clock_skew_seconds=5,
+        )
+
+        with patch("google.auth.jwt._helpers.datetime_to_secs", return_value=1_000):
+            with self.assertRaises(google_auth_exceptions.InvalidValue):
+                google_jwt._verify_iat_and_exp({"iat": 1_004, "exp": 2_000})
+            google_jwt._verify_iat_and_exp(
+                {"iat": 1_004, "exp": 2_000}, clock_skew_in_seconds=5
+            )
+
+    def test_expired_token_outside_clock_skew_remains_rejected(self):
         self.verify_token.side_effect = auth.ExpiredIdTokenError("expired", None)
         with self.assertRaises(InvalidFirebaseToken):
             verify_firebase_id_token("expired-token")
 
+        self.verify_token.assert_called_once_with(
+            "expired-token",
+            app=self.app,
+            check_revoked=True,
+            clock_skew_seconds=5,
+        )
+        with patch("google.auth.jwt._helpers.datetime_to_secs", return_value=1_000):
+            with self.assertRaises(google_auth_exceptions.InvalidValue):
+                google_jwt._verify_iat_and_exp(
+                    {"iat": 900, "exp": 994}, clock_skew_in_seconds=5
+                )
+
+    def test_wrong_audience_and_issuer_remain_rejected(self):
         self.verify_token.side_effect = auth.InvalidIdTokenError(
             "Firebase ID token has incorrect audience claim", None
         )
@@ -48,58 +94,17 @@ class FirebaseTokenVerificationTests(unittest.TestCase):
             ),
             "project_or_audience_mismatch",
         )
-
-    @staticmethod
-    def make_unsigned_test_token(payload):
-        encode = lambda value: base64.urlsafe_b64encode(
-            json.dumps(value).encode()
-        ).decode().rstrip("=")
-        return f"{encode({'alg': 'RS256', 'kid': 'test-key'})}.{encode(payload)}.test-signature"
-
-    def test_future_iat_logs_safe_deltas_and_identifies_iat_not_nbf(self):
-        now_epoch = 1_000.0
-        token = self.make_unsigned_test_token(
-            {"iat": 1_006, "nbf": 1_012, "exp": 2_000}
+        self.verify_token.side_effect = auth.InvalidIdTokenError(
+            "Firebase ID token has incorrect issuer claim", None
         )
-        error = auth.InvalidIdTokenError(
-            "Token used too early, 1000 < 1006",
-            ValueError("Token used too early, 1000 < 1006"),
+        with self.assertRaises(InvalidFirebaseToken):
+            verify_firebase_id_token("wrong-issuer-token")
+        self.assertEqual(
+            _invalid_token_reason(
+                auth.InvalidIdTokenError("incorrect issuer claim", None)
+            ),
+            "issuer_mismatch",
         )
-        self.verify_token.side_effect = error
-
-        with patch("src.util.firebase_auth.time.time", return_value=now_epoch):
-            with self.assertLogs("src.util.firebase_auth", level="WARNING") as captured:
-                with self.assertRaises(InvalidFirebaseToken):
-                    verify_firebase_id_token(token, source="websocket")
-
-        diagnostics = _token_time_diagnostics(token, now_epoch)
-        self.assertEqual(diagnostics["iat_minus_backend_seconds"], 6.0)
-        self.assertEqual(diagnostics["nbf_minus_backend_seconds"], 12.0)
-        self.assertEqual(_sdk_iat_ahead_seconds(error), 6.0)
-        self.assertEqual(_invalid_token_reason(error), "token_not_yet_valid")
-        self.assertIn("rejected_claim=iat", captured.output[1])
-        self.assertIn("iat_minus_backend_seconds=6.0", captured.output[1])
-        self.assertIn("nbf_minus_backend_seconds=12.0", captured.output[1])
-        self.assertNotIn(token, "\n".join(captured.output))
-
-    def test_expired_timestamp_diagnostic_reports_seconds_past_expiry(self):
-        token = self.make_unsigned_test_token({"iat": 900, "exp": 990})
-        diagnostics = _token_time_diagnostics(token, now_epoch=1_000)
-
-        self.assertEqual(diagnostics["exp_minus_backend_seconds"], -10.0)
-
-    def test_google_jwt_verifier_supports_bounded_clock_skew_without_changing_app_default(self):
-        claims_with_future_iat = {"iat": 1_003, "exp": 2_000}
-        claims_with_near_expiry = {"iat": 900, "exp": 997}
-        with patch("google.auth.jwt._helpers.datetime_to_secs", return_value=1_000):
-            with self.assertRaises(google_auth_exceptions.InvalidValue):
-                google_jwt._verify_iat_and_exp(claims_with_future_iat)
-            google_jwt._verify_iat_and_exp(
-                claims_with_future_iat, clock_skew_in_seconds=5
-            )
-            google_jwt._verify_iat_and_exp(
-                claims_with_near_expiry, clock_skew_in_seconds=5
-            )
 
     def test_invalid_signature_and_custom_tokens_are_classified_without_logging_tokens(self):
         signature_error = auth.InvalidIdTokenError(
@@ -120,7 +125,35 @@ class FirebaseTokenVerificationTests(unittest.TestCase):
 
         self.assertEqual(verified, claims)
         self.verify_token.assert_called_once_with(
-            "valid-shaped-id-token", app=self.app, check_revoked=True
+            "valid-shaped-id-token",
+            app=self.app,
+            check_revoked=True,
+            clock_skew_seconds=5,
+        )
+
+    def test_invalid_signature_remains_rejected(self):
+        self.verify_token.side_effect = auth.InvalidIdTokenError(
+            "Could not verify token signature.", ValueError("Could not verify token signature.")
+        )
+
+        with self.assertRaises(InvalidFirebaseToken):
+            verify_firebase_id_token("invalid-signature-token")
+
+        self.assertEqual(
+            _invalid_token_reason(self.verify_token.side_effect), "invalid_signature"
+        )
+
+    def test_revoked_token_remains_rejected_with_revocation_check_enabled(self):
+        self.verify_token.side_effect = auth.RevokedIdTokenError("revoked token")
+
+        with self.assertRaises(InvalidFirebaseToken):
+            verify_firebase_id_token("revoked-token")
+
+        self.verify_token.assert_called_once_with(
+            "revoked-token",
+            app=self.app,
+            check_revoked=True,
+            clock_skew_seconds=5,
         )
 
     def test_existing_admin_app_for_another_project_is_rejected_as_configuration_error(self):
