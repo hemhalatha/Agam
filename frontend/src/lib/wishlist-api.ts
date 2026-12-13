@@ -14,11 +14,30 @@ export type PropertyFieldEvidence = {
   quote: string
 }
 
+export type PropertyLocationEvidence = {
+  component: 'locality' | 'city' | 'state' | 'pincode'
+  value: string
+  source_type: 'listing_page' | 'structured_metadata' | 'url' | 'page_text'
+  source_url: string
+  quote: string
+}
+
+export type PropertyLocationProvenance = {
+  status: 'missing' | 'url_supported' | 'verified_address' | 'conflicting'
+  locality: string
+  city: string
+  state: string
+  pincode: string
+  landmarks: string[]
+  evidence: PropertyLocationEvidence[]
+}
+
 export type PropertyDetails = {
   source_coverage?: 'full' | 'snippet' | null
   verification_status?: 'verified' | 'unverified' | null
   verification_notes?: string[]
   exact_location?: string | null
+  location_provenance?: PropertyLocationProvenance | null
   bhk?: string | null
   floor?: string | null
   building_age?: string | null

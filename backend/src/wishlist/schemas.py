@@ -48,6 +48,33 @@ class PropertyFieldEvidence(BaseModel):
         return normalize_listing_url(value)
 
 
+class PropertyLocationEvidence(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    component: Literal["locality", "city", "state", "pincode"]
+    value: str = Field(min_length=1, max_length=200)
+    source_type: Literal["listing_page", "structured_metadata", "url", "page_text"]
+    source_url: str = Field(min_length=1, max_length=2048)
+    quote: str = Field(default="", max_length=600)
+
+    @field_validator("source_url")
+    @classmethod
+    def validate_source_url(cls, value: str) -> str:
+        return normalize_listing_url(value)
+
+
+class PropertyLocationProvenance(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["missing", "url_supported", "verified_address", "conflicting"]
+    locality: str = Field(default="", max_length=200)
+    city: str = Field(default="", max_length=200)
+    state: str = Field(default="", max_length=200)
+    pincode: str = Field(default="", max_length=6)
+    landmarks: list[str] = Field(default_factory=list, max_length=10)
+    evidence: list[PropertyLocationEvidence] = Field(default_factory=list, max_length=20)
+
+
 class PropertyDetails(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -55,6 +82,7 @@ class PropertyDetails(BaseModel):
     verification_status: Literal["verified", "unverified"] | None = None
     verification_notes: list[str] = Field(default_factory=list, max_length=10)
     exact_location: str | None = Field(default=None, max_length=500)
+    location_provenance: PropertyLocationProvenance | None = None
     bhk: str | None = Field(default=None, max_length=200)
     floor: str | None = Field(default=None, max_length=200)
     building_age: str | None = Field(default=None, max_length=200)

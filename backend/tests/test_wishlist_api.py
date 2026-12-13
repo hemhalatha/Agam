@@ -99,6 +99,23 @@ class WishlistApiTests(unittest.TestCase):
                         "quote": "2 BHK",
                     }
                 },
+                "location_provenance": {
+                    "status": "url_supported",
+                    "locality": "Porur",
+                    "city": "Chennai",
+                    "state": "Tamil Nadu",
+                    "pincode": "600116",
+                    "landmarks": ["Everest badminton academy"],
+                    "evidence": [
+                        {
+                            "component": "locality",
+                            "value": "Porur",
+                            "source_type": "url",
+                            "source_url": "https://listings.example/home/43",
+                            "quote": "/property/in-porur-chennai",
+                        }
+                    ],
+                },
                 "approx_distance_km": 3.2,
                 "distance_attribution": "© OpenStreetMap contributors",
             },
@@ -109,6 +126,11 @@ class WishlistApiTests(unittest.TestCase):
 
         self.assertEqual(returned.details.verification_status, "verified")
         self.assertEqual(returned.details.field_evidence["bhk"].quote, "2 BHK")
+        self.assertEqual(returned.details.location_provenance.status, "url_supported")
+        self.assertEqual(returned.details.location_provenance.locality, "Porur")
+        self.assertEqual(
+            returned.details.location_provenance.evidence[0].source_type, "url"
+        )
         self.assertEqual(returned.details.approx_distance_km, 3.2)
         self.assertEqual(returned.details.distance_attribution, "© OpenStreetMap contributors")
 

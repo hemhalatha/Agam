@@ -50,6 +50,23 @@ class ConversationProvenanceTests(unittest.TestCase):
                             "quote": "2 BHK",
                         }
                     },
+                    "location_provenance": {
+                        "status": "url_supported",
+                        "locality": "Porur",
+                        "city": "Chennai",
+                        "state": "",
+                        "pincode": "",
+                        "landmarks": ["Everest badminton academy"],
+                        "evidence": [
+                            {
+                                "component": "locality",
+                                "value": "Porur",
+                                "source_type": "url",
+                                "source_url": "https://listings.example/home/2",
+                                "quote": "/in-porur-chennai",
+                            }
+                        ],
+                    },
                 },
             }
         ]

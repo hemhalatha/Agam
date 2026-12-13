@@ -16,6 +16,7 @@ from src.util.property_search import (
     resolve_individual_listing_urls,
     search_properties,
 )
+from src.util.listing_location import extract_listing_location
 from src.util.geocoding import (
     distance_km,
     geocode_locality,
@@ -474,19 +475,26 @@ def _listing_match_status(
         return "rejected", "category_page", None
 
     exact_location = details.get("exact_location", "").strip()
+    location = details.get("location_provenance") or {}
     uncertain_reason = None
     approx_distance_km = None
-    if not exact_location:
+    if location.get("status") == "conflicting":
+        uncertain_reason = "conflicting_location_evidence"
+    elif not exact_location:
         uncertain_reason = "missing_exact_location"
     localities = criteria.get("localities") or ([criteria["locality"]] if criteria.get("locality") else [])
     if localities:
-        if not exact_location:
+        if location.get("status") == "conflicting":
+            uncertain_reason = uncertain_reason or "conflicting_location_evidence"
+        elif not exact_location:
             uncertain_reason = uncertain_reason or "missing_exact_location"
         elif criteria.get("location_relation") == "near":
-            if any(
-                _normalize_text(exact_location) == _normalize_text(str(value))
-                for value in localities
-            ):
+            candidate_locality = location.get("locality") or (
+                exact_location if not location else ""
+            )
+            if not candidate_locality:
+                uncertain_reason = uncertain_reason or "missing_exact_location"
+            elif any(_contains_location_phrase(candidate_locality, str(value)) for value in localities):
                 # An exact text match is enough to satisfy the location filter;
                 # no geocoded distance is being claimed for this card.
                 pass
@@ -498,7 +506,9 @@ def _listing_match_status(
                     for locality in localities
                 ]
                 destination = geocode_locality(
-                    exact_location, criteria.get("city"), criteria.get("state")
+                    candidate_locality,
+                    location.get("city") or criteria.get("city"),
+                    location.get("state") or criteria.get("state"),
                 )
                 if destination is None or not any(origin_points):
                     uncertain_reason = uncertain_reason or "nearby_distance_unavailable"
@@ -511,14 +521,23 @@ def _listing_match_status(
                     approx_distance_km = min(distances)
                     if approx_distance_km > near_radius_km():
                         return "rejected", "outside_nearby_radius", approx_distance_km
-        elif not any(
-            _contains_location_phrase(exact_location, str(locality))
-            for locality in localities
-        ):
-            return "rejected", "locality_mismatch", None
+        elif location.get("status") != "conflicting":
+            candidate_locality = location.get("locality") or (
+                exact_location if not location else ""
+            )
+            if not candidate_locality:
+                uncertain_reason = uncertain_reason or "missing_exact_location"
+            elif not any(
+                _contains_location_phrase(candidate_locality, str(locality))
+                for locality in localities
+            ):
+                return "rejected", "locality_mismatch", None
 
     city = criteria.get("city")
-    if city and exact_location and not (
+    source_city = location.get("city")
+    if city and source_city and not _contains_location_phrase(source_city, str(city)):
+        return "rejected", "city_mismatch", approx_distance_km
+    if city and exact_location and not source_city and not (
         _contains_location_phrase(exact_location, str(city))
         or _contains_location_phrase(_listing_source_text(result), str(city))
     ):
@@ -526,13 +545,14 @@ def _listing_match_status(
         if len(location_parts) > 1:
             return "rejected", "city_mismatch", approx_distance_km
         uncertain_reason = uncertain_reason or "city_not_in_source_location"
-    elif not city and criteria.get("state") and exact_location and not (
-        _contains_location_phrase(exact_location, str(criteria["state"]))
-        or _contains_location_phrase(_listing_source_text(result), str(criteria["state"]))
+    state = criteria.get("state")
+    source_state = location.get("state")
+    if state and source_state and not _contains_location_phrase(source_state, str(state)):
+        return "rejected", "state_mismatch", approx_distance_km
+    if state and not source_state and not (
+        _contains_location_phrase(exact_location, str(state))
+        or _contains_location_phrase(_listing_source_text(result), str(state))
     ):
-        location_parts = [part.strip() for part in exact_location.split(",") if part.strip()]
-        if len(location_parts) > 1:
-            return "rejected", "state_mismatch", approx_distance_km
         uncertain_reason = uncertain_reason or "state_not_in_source_location"
 
     minimum_bedrooms = criteria.get("min_bedroom")
@@ -1143,6 +1163,37 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
         for candidate in candidate_records:
             result = candidate["result"]
             details = candidate["details"]
+            location_provenance = extract_listing_location(
+                result,
+                details,
+                criteria_for_search,
+                candidate["field_evidence"],
+            )
+            if not details.get("exact_location") and location_provenance.get("locality"):
+                details["exact_location"] = ", ".join(
+                    value
+                    for value in (
+                        location_provenance.get("locality"),
+                        location_provenance.get("city"),
+                        location_provenance.get("state"),
+                    )
+                    if value
+                )
+            if "exact_location" not in candidate["field_evidence"]:
+                location_claim = next(
+                    (
+                        claim
+                        for claim in location_provenance["evidence"]
+                        if claim.get("component") == "locality"
+                    ),
+                    None,
+                )
+                if location_claim:
+                    candidate["field_evidence"]["exact_location"] = {
+                        "source_url": location_claim["source_url"],
+                        "quote": location_claim["quote"] or location_claim["value"],
+                    }
+            details["location_provenance"] = location_provenance
             match_status, rejection_reason, approx_distance_km = _listing_match_status(
                 result, details, criteria_for_search
             )

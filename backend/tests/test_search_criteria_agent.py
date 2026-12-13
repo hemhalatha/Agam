@@ -242,6 +242,103 @@ class SearchCriteriaAgentTests(unittest.TestCase):
         self.assertEqual((status, reason), ("unverified", "nearby_distance_unavailable"))
         self.assertIsNone(distance)
 
+    def test_url_supported_location_is_used_for_nearby_distance(self):
+        result = {
+            "title": "2 BHK flat in Porur",
+            "url": "https://www.nobroker.in/property/buy/2-bhk-apartment-for-sale-in-porur-chennai/id/detail",
+            "content": "2 BHK flat for sale in Porur, Chennai.",
+        }
+        details = {
+            "exact_location": "Porur, Chennai",
+            "bhk": "2 BHK",
+            "transaction_type": "sale",
+            "price": "₹70 Lakhs",
+            "location_provenance": {
+                "status": "url_supported",
+                "locality": "Porur",
+                "city": "Chennai",
+                "state": "",
+                "pincode": "",
+                "landmarks": [],
+                "evidence": [],
+            },
+        }
+        criteria = {
+            "localities": ["Nesapakkam"],
+            "location_relation": "near",
+            "city": "Chennai",
+            "transaction_type": "sale",
+            "min_bedroom": 2,
+            "max_price": 8_000_000,
+        }
+        with patch.object(self.agent, "geocode_locality", return_value=object()), patch.object(
+            self.agent, "distance_km", return_value=4.2
+        ), patch.object(self.agent, "near_radius_km", return_value=5.0):
+            status, reason, distance = self.agent._listing_match_status(result, details, criteria)
+
+        self.assertEqual((status, reason), ("verified", None))
+        self.assertEqual(distance, 4.2)
+
+    def test_city_only_evidence_does_not_stand_in_for_requested_locality(self):
+        result = {
+            "title": "2 BHK house in Chennai",
+            "url": "https://listings.example/home/chennai",
+            "content": "2 BHK house for sale in Chennai.",
+        }
+        details = {
+            "exact_location": "Chennai",
+            "location_provenance": {
+                "status": "verified_address",
+                "locality": "",
+                "city": "Chennai",
+                "state": "",
+                "pincode": "",
+                "landmarks": [],
+                "evidence": [],
+            },
+        }
+        criteria = {
+            "localities": ["Nesapakkam"],
+            "location_relation": "near",
+            "city": "Chennai",
+            "min_bedroom": 2,
+        }
+
+        with patch.object(self.agent, "geocode_locality") as geocode:
+            status, reason, _ = self.agent._listing_match_status(result, details, criteria)
+
+        self.assertEqual((status, reason), ("unverified", "missing_exact_location"))
+        geocode.assert_not_called()
+
+    def test_conflicting_location_stays_unverified_without_bypassing_budget(self):
+        result = {
+            "title": "2 BHK flat in Porur",
+            "url": "https://www.nobroker.in/property/buy/2-bhk-apartment-for-sale-in-porur-chennai/id/detail",
+            "content": "2 BHK flat for sale.",
+        }
+        details = {
+            "exact_location": "Chitlapakkam, Chennai",
+            "bhk": "2 BHK",
+            "transaction_type": "sale",
+            "price": "₹70 Lakhs",
+            "location_provenance": {"status": "conflicting", "locality": "Chitlapakkam"},
+        }
+        criteria = {
+            "localities": ["Nesapakkam"],
+            "location_relation": "near",
+            "city": "Chennai",
+            "transaction_type": "sale",
+            "min_bedroom": 2,
+            "max_price": 8_000_000,
+        }
+
+        status, reason, _ = self.agent._listing_match_status(result, details, criteria)
+        self.assertEqual((status, reason), ("unverified", "conflicting_location_evidence"))
+
+        details["price"] = "₹1.5 Crores"
+        status, reason, _ = self.agent._listing_match_status(result, details, criteria)
+        self.assertEqual((status, reason), ("rejected", "above_maximum_price"))
+
     def test_fact_evidence_must_quote_its_value_from_the_candidate_block(self):
         facts = self.agent.PropertyListingFacts(
             source_index=0,
@@ -465,6 +562,23 @@ class SearchCriteriaAgentTests(unittest.TestCase):
                     "retrieved_at": "2026-11-28T12:00:00+00:00",
                     "details": {
                         "exact_location": "Chennai",
+                        "location_provenance": {
+                            "status": "verified_address",
+                            "locality": "",
+                            "city": "Chennai",
+                            "state": "",
+                            "pincode": "",
+                            "landmarks": [],
+                            "evidence": [
+                                {
+                                    "component": "city",
+                                    "value": "Chennai",
+                                    "source_type": "listing_page",
+                                    "source_url": "https://listings.example/chennai",
+                                    "quote": "Chennai",
+                                }
+                            ],
+                        },
                         "bhk": "2 BHK",
                         "transaction_type": "sale",
                         "price": "₹60 Lakhs",

@@ -52,6 +52,8 @@ export default function PropertyCard({ property, savedItem, onSave, onRemove }: 
   const verificationStatus = property.verification_status ?? property.details?.verification_status ?? 'verified'
   const fieldEvidence = property.details?.field_evidence ?? {}
   const evidenceEntries = Object.entries(fieldEvidence)
+  const locationProvenance = property.details?.location_provenance
+  const locationEvidence = locationProvenance?.evidence ?? []
 
   return (
     <article className="property-card">
@@ -100,6 +102,9 @@ export default function PropertyCard({ property, savedItem, onSave, onRemove }: 
             )}
           </p>
         )}
+        {locationProvenance?.landmarks.length ? (
+          <p className="property-distance">Nearby landmarks: {locationProvenance.landmarks.join(', ')}</p>
+        ) : null}
         {evidenceEntries.length > 0 && (
           <details className="property-evidence">
             <summary>Source evidence ({evidenceEntries.length} fields)</summary>
@@ -112,6 +117,25 @@ export default function PropertyCard({ property, savedItem, onSave, onRemove }: 
                 </div>
               ))}
             </dl>
+          </details>
+        )}
+        {locationProvenance && (
+          <details className="property-evidence">
+            <summary>
+              Location evidence · {locationProvenance.status.replace(/_/g, ' ')}
+              {locationEvidence.length ? ` (${locationEvidence.length})` : ''}
+            </summary>
+            {locationEvidence.length ? (
+              <dl>
+                {locationEvidence.map((evidence, index) => (
+                  <div key={`${evidence.component}-${evidence.source_type}-${index}`}>
+                    <dt>{evidence.component} · {evidence.source_type.replace(/_/g, ' ')}</dt>
+                    <dd>{evidence.value}{evidence.quote ? ` — “${evidence.quote}”` : ''}</dd>
+                    <a href={evidence.source_url} target="_blank" rel="noopener noreferrer">Open source</a>
+                  </div>
+                ))}
+              </dl>
+            ) : <p>No location evidence found on the listing source.</p>}
           </details>
         )}
         {property.verification_notes?.length ? (
