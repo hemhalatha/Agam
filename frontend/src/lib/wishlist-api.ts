@@ -41,6 +41,7 @@ export type PropertyDetails = {
   exact_location?: string | null
   location_provenance?: PropertyLocationProvenance | null
   bhk?: string | null
+  property_type?: string | null
   floor?: string | null
   building_age?: string | null
   transaction_type?: string | null
