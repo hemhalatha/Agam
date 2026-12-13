@@ -32,27 +32,33 @@ export default function PropertyCard({ property, savedItem, onSave, onRemove }: 
       ? 'Sale amount'
       : 'Rent / sale amount'
   const details = [
-    ['Exact location', property.details?.exact_location],
-    ['BHK', property.details?.bhk],
-    ['Situated floor', property.details?.floor],
-    ['Building age', property.details?.building_age],
-    [rentOrSaleLabel, property.details?.price],
-    ['Contact details', property.details?.contact_details],
-    ['Area occupied', property.details?.area],
-    ['Parking availability', property.details?.parking],
-    ['Balcony', property.details?.balcony],
-    ['Terrace', property.details?.terrace],
-    ['Property facing', property.details?.facing],
-    ['Bathrooms', property.details?.bathrooms],
-    ['Furnishing', property.details?.furnishing],
+    ['exact_location', 'Exact location', property.details?.exact_location],
+    ['bhk', 'BHK', property.details?.bhk],
+    ['floor', 'Situated floor', property.details?.floor],
+    ['building_age', 'Building age', property.details?.building_age],
+    ['price', rentOrSaleLabel, property.details?.price],
+    ['contact_details', 'Contact details', property.details?.contact_details],
+    ['area', 'Area occupied', property.details?.area],
+    ['parking', 'Parking availability', property.details?.parking],
+    ['balcony', 'Balcony', property.details?.balcony],
+    ['terrace', 'Terrace', property.details?.terrace],
+    ['facing', 'Property facing', property.details?.facing],
+    ['bathrooms', 'Bathrooms', property.details?.bathrooms],
+    ['furnishing', 'Furnishing', property.details?.furnishing],
   ] as const
-  const availableDetails = details.filter(([, value]) => Boolean(value?.trim()))
+  const availableDetails = details.filter(([, , value]) => Boolean(value?.trim()))
   const primaryPrice = property.details?.price
   const primaryLocation = property.details?.exact_location
+  const verificationStatus = property.verification_status ?? property.details?.verification_status ?? 'verified'
+  const fieldEvidence = property.details?.field_evidence ?? {}
+  const evidenceEntries = Object.entries(fieldEvidence)
 
   return (
     <article className="property-card">
       <div className="property-card-copy">
+        <span className={`property-verification-badge ${verificationStatus}`}>
+          {verificationStatus === 'verified' ? 'Verified match' : 'Needs verification'}
+        </span>
         <h3>{property.title}</h3>
         {(primaryPrice || primaryLocation) && (
           <p className="property-card-highlight">
@@ -64,14 +70,55 @@ export default function PropertyCard({ property, savedItem, onSave, onRemove }: 
         {property.summary && <p className="property-card-summary">{property.summary}</p>}
         {availableDetails.length > 0 && (
           <dl className="property-card-details">
-            {availableDetails.map(([label, value]) => (
-              <div className="property-card-detail" key={label}>
+            {availableDetails.map(([field, label, value]) => (
+              <div className="property-card-detail" key={field}>
                 <dt>{label}</dt>
-                <dd>{value?.trim()}</dd>
+                <dd>
+                  {value?.trim()}
+                  {fieldEvidence[field] && (
+                    <a
+                      className="property-field-evidence-link"
+                      href={fieldEvidence[field].source_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title={`Source quote: ${fieldEvidence[field].quote}`}
+                      aria-label={`Open source evidence for ${label}`}
+                    >
+                      Source
+                    </a>
+                  )}
+                </dd>
               </div>
             ))}
           </dl>
         )}
+        {property.details?.approx_distance_km != null && (
+          <p className="property-distance">
+            About {property.details.approx_distance_km} km away
+            {property.details.distance_attribution === '© OpenStreetMap contributors' && (
+              <> · <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap contributors</a></>
+            )}
+          </p>
+        )}
+        {evidenceEntries.length > 0 && (
+          <details className="property-evidence">
+            <summary>Source evidence ({evidenceEntries.length} fields)</summary>
+            <dl>
+              {evidenceEntries.map(([field, evidence]) => (
+                <div key={field}>
+                  <dt>{field.replace(/_/g, ' ')}</dt>
+                  <dd>“{evidence.quote}”</dd>
+                  <a href={evidence.source_url} target="_blank" rel="noopener noreferrer">Open source</a>
+                </div>
+              ))}
+            </dl>
+          </details>
+        )}
+        {property.verification_notes?.length ? (
+          <p className="property-verification-note">
+            Could not confirm: {property.verification_notes.join(', ').replace(/_/g, ' ')}.
+          </p>
+        ) : null}
         {property.retrieved_at && (
           <small>Found {new Date(property.retrieved_at).toLocaleDateString()}</small>
         )}

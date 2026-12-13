@@ -302,7 +302,32 @@ export default function ChatbotWidget({
                   <p className="mx-auto mt-4 max-w-xl text-base leading-7 text-slate-600">Share your location, budget, and what matters most. I’ll help you explore your options.</p>
                 </div>
               )}
-              {messages.map((message) => (
+              {messages.map((message) => {
+                const verifiedProperties = (message.properties ?? []).filter(
+                  (property) => property.verification_status !== 'unverified' && property.details?.verification_status !== 'unverified',
+                )
+                const unverifiedProperties = (message.properties ?? []).filter(
+                  (property) => property.verification_status === 'unverified' || property.details?.verification_status === 'unverified',
+                )
+                const renderPropertyCard = (property: PropertyListing, propertyIndex: number) => {
+                  const savedItem = wishlistItems.find((item) => {
+                    try {
+                      return canonicalizeListingUrl(item.url) === canonicalizeListingUrl(property.url)
+                    } catch {
+                      return false
+                    }
+                  })
+                  return (
+                    <PropertyCard
+                      key={`${property.url}-${propertyIndex}`}
+                      property={property}
+                      savedItem={savedItem}
+                      onSave={onSaveProperty}
+                      onRemove={onRemoveProperty}
+                    />
+                  )
+                }
+                return (
                 <div key={message.id} className={`flex ${message.sender === 'user' ? 'justify-end' : 'justify-start'}`}>
                   <div className={`max-w-[95%] break-words rounded-2xl px-4 py-3 sm:max-w-[86%] sm:px-6 ${message.sender === 'user' ? 'bg-emerald-800 text-white' : 'bg-slate-50 text-slate-800 ring-1 ring-slate-200'}`}>
                     {message.sender === 'bot' ? (
@@ -320,29 +345,24 @@ export default function ChatbotWidget({
                         >
                           {message.text}
                         </ReactMarkdown>
-                        {message.properties?.map((property, propertyIndex) => {
-                          const savedItem = wishlistItems.find((item) => {
-                            try {
-                              return canonicalizeListingUrl(item.url) === canonicalizeListingUrl(property.url)
-                            } catch {
-                              return false
-                            }
-                          })
-                          return (
-                            <PropertyCard
-                              key={`${property.url}-${propertyIndex}`}
-                              property={property}
-                              savedItem={savedItem}
-                              onSave={onSaveProperty}
-                              onRemove={onRemoveProperty}
-                            />
-                          )
-                        })}
+                        {verifiedProperties.length > 0 && (
+                          <section className="property-result-group" aria-label="Verified matches">
+                            {unverifiedProperties.length > 0 && <h3>Verified matches</h3>}
+                            {verifiedProperties.map(renderPropertyCard)}
+                          </section>
+                        )}
+                        {unverifiedProperties.length > 0 && (
+                          <section className="property-result-group unverified" aria-label="Candidates needing verification">
+                            <h3>Candidates needing verification</h3>
+                            {unverifiedProperties.map(renderPropertyCard)}
+                          </section>
+                        )}
                       </div>
                     ) : message.text}
                   </div>
                 </div>
-              ))}
+                )
+              })}
               {isTyping && <p className="text-sm text-slate-500" role="status">Agam is preparing a response…</p>}
               <div ref={messagesEndRef} />
             </div>

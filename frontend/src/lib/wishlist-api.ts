@@ -3,11 +3,21 @@ export type PropertyListing = {
   url: string
   summary: string
   retrieved_at?: string
+  verification_status?: 'verified' | 'unverified'
+  verification_notes?: string[]
+  approx_distance_km?: number | null
   details?: PropertyDetails | null
+}
+
+export type PropertyFieldEvidence = {
+  source_url: string
+  quote: string
 }
 
 export type PropertyDetails = {
   source_coverage?: 'full' | 'snippet' | null
+  verification_status?: 'verified' | 'unverified' | null
+  verification_notes?: string[]
   exact_location?: string | null
   bhk?: string | null
   floor?: string | null
@@ -22,6 +32,9 @@ export type PropertyDetails = {
   facing?: string | null
   bathrooms?: string | null
   furnishing?: string | null
+  field_evidence?: Record<string, PropertyFieldEvidence>
+  approx_distance_km?: number | null
+  distance_attribution?: string | null
 }
 
 export type SavedProperty = PropertyListing & {
@@ -99,7 +112,14 @@ export async function saveWishlistItem(
         title: property.title,
         url: property.url,
         summary: property.summary,
-        details: property.details ?? null,
+        details: property.details
+          ? {
+              ...property.details,
+              verification_status: property.verification_status ?? property.details.verification_status,
+              verification_notes: property.verification_notes ?? property.details.verification_notes,
+              approx_distance_km: property.approx_distance_km ?? property.details.approx_distance_km,
+            }
+          : null,
       }),
     },
   )

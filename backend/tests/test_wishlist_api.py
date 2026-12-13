@@ -85,6 +85,33 @@ class WishlistApiTests(unittest.TestCase):
         self.assertEqual(duplicate["data"].id, first["data"].id)
         self.assertEqual(len(get_wishlist_items(100, 0, self.user_a, self.session)["data"]), 1)
 
+    def test_wishlist_json_persists_optional_field_provenance_without_migration(self):
+        item = WishlistItemCreate(
+            title="Verified Chennai home",
+            url="https://listings.example/home/43",
+            summary="2 BHK house for sale.",
+            details={
+                "bhk": "2 BHK",
+                "verification_status": "verified",
+                "field_evidence": {
+                    "bhk": {
+                        "source_url": "https://listings.example/home/43",
+                        "quote": "2 BHK",
+                    }
+                },
+                "approx_distance_km": 3.2,
+                "distance_attribution": "© OpenStreetMap contributors",
+            },
+        )
+
+        saved = save_wishlist_item(item, Response(status_code=201), self.user_a, self.session)
+        returned = WishlistItemResponse.model_validate(saved["data"])
+
+        self.assertEqual(returned.details.verification_status, "verified")
+        self.assertEqual(returned.details.field_evidence["bhk"].quote, "2 BHK")
+        self.assertEqual(returned.details.approx_distance_km, 3.2)
+        self.assertEqual(returned.details.distance_attribution, "© OpenStreetMap contributors")
+
     def test_saved_homes_are_isolated_by_verified_user(self):
         created = save_wishlist_item(
             self.property_payload(), Response(status_code=201), self.user_a, self.session
@@ -154,6 +181,16 @@ class WishlistApiTests(unittest.TestCase):
                 "url": "https://listings.example/home",
                 "summary": "",
                 "user_id": "attacker",
+            },
+            {
+                "title": "Unsafe provenance",
+                "url": "https://listings.example/home",
+                "summary": "",
+                "details": {
+                    "field_evidence": {
+                        "bhk": {"source_url": "javascript:alert(1)", "quote": "2 BHK"}
+                    }
+                },
             },
         ):
             with self.subTest(payload=payload), self.assertRaises(ValueError):

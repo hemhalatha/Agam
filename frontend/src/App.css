@@ -604,8 +604,14 @@
   box-shadow: 0 6px 20px rgba(35, 57, 41, .04);
   font-family: Arial, sans-serif;
 }
+.property-result-group { margin-top: 18px; }
+.property-result-group h3 { margin: 0 0 8px; color: #234432; font-size: 13px; font-weight: 700; }
+.property-result-group.unverified h3 { color: #805600; }
 
 .property-card-copy { min-width: 0; }
+.property-verification-badge { display: inline-block; margin-bottom: 7px; border-radius: 999px; padding: 3px 8px; font-size: 10px; font-weight: 700; }
+.property-verification-badge.verified { background: #e5f4eb; color: #176345; }
+.property-verification-badge.unverified { background: #fff1d8; color: #805600; }
 .property-card h3 { margin: 0 0 7px; color: #234432; font-size: 15px; line-height: 1.35; }
 .property-card-copy p { margin: 0; color: #66736b; font-size: 13px; line-height: 1.55; }
 .property-card-copy .property-card-highlight { margin-bottom: 8px; color: #176345; font-size: 14px; }
@@ -614,6 +620,15 @@
 .property-card-detail { min-width: 0; }
 .property-card-detail dt { color: #78847c; font-size: 10px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; }
 .property-card-detail dd { margin: 2px 0 0; color: #26392e; font-size: 12px; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
+.property-field-evidence-link { margin-left: 7px; color: #176345; font-size: 10px; font-weight: 600; text-decoration: underline; }
+.property-distance, .property-verification-note { margin-top: 8px !important; font-size: 11px !important; }
+.property-distance a { color: #176345; text-decoration: underline; }
+.property-evidence { margin-top: 10px; color: #526159; font-size: 11px; }
+.property-evidence summary { cursor: pointer; font-weight: 700; }
+.property-evidence dl { margin: 8px 0 0; display: grid; gap: 8px; }
+.property-evidence dt { color: #78847c; font-size: 10px; font-weight: 700; text-transform: capitalize; }
+.property-evidence dd { margin: 2px 0; overflow-wrap: anywhere; }
+.property-evidence a { color: #176345; text-decoration: underline; }
 .property-card-copy small { display: block; margin-top: 8px; color: #879188; font-size: 10px; }
 .property-card-actions { display: flex; flex: 0 0 auto; flex-direction: column; align-items: flex-end; gap: 12px; }
 .property-card-actions a { display: inline-flex; align-items: center; gap: 5px; color: #176345; font-size: 12px; font-weight: 600; text-decoration: none; }

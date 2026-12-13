@@ -36,10 +36,24 @@ def normalize_listing_url(value: str) -> str:
     return urlunsplit((scheme, host, parsed.path or "/", parsed.query, ""))
 
 
+class PropertyFieldEvidence(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source_url: str = Field(min_length=1, max_length=2048)
+    quote: str = Field(min_length=1, max_length=600)
+
+    @field_validator("source_url")
+    @classmethod
+    def validate_source_url(cls, value: str) -> str:
+        return normalize_listing_url(value)
+
+
 class PropertyDetails(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     source_coverage: Literal["full", "snippet"] | None = None
+    verification_status: Literal["verified", "unverified"] | None = None
+    verification_notes: list[str] = Field(default_factory=list, max_length=10)
     exact_location: str | None = Field(default=None, max_length=500)
     bhk: str | None = Field(default=None, max_length=200)
     floor: str | None = Field(default=None, max_length=200)
@@ -54,6 +68,36 @@ class PropertyDetails(BaseModel):
     facing: str | None = Field(default=None, max_length=200)
     bathrooms: str | None = Field(default=None, max_length=200)
     furnishing: str | None = Field(default=None, max_length=200)
+    field_evidence: dict[str, PropertyFieldEvidence] = Field(
+        default_factory=dict, max_length=15
+    )
+    approx_distance_km: float | None = Field(default=None, ge=0, le=20_000)
+    distance_attribution: str | None = Field(default=None, max_length=200)
+
+    @field_validator("field_evidence")
+    @classmethod
+    def validate_evidence_fields(
+        cls, value: dict[str, PropertyFieldEvidence]
+    ) -> dict[str, PropertyFieldEvidence]:
+        allowed_fields = {
+            "exact_location",
+            "bhk",
+            "floor",
+            "building_age",
+            "transaction_type",
+            "price",
+            "contact_details",
+            "area",
+            "parking",
+            "balcony",
+            "terrace",
+            "facing",
+            "bathrooms",
+            "furnishing",
+        }
+        if not set(value).issubset(allowed_fields):
+            raise ValueError("Evidence keys must refer to property detail fields.")
+        return value
 
 
 class WishlistItemCreate(BaseModel):
