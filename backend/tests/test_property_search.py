@@ -6,6 +6,8 @@ from unittest.mock import patch
 from src.util.property_search import (
     PropertySearchUnavailable,
     _build_alternate_search_query,
+    _is_category_search_result,
+    discover_individual_property_pages,
     resolve_individual_listing_urls,
     search_properties,
 )
@@ -155,6 +157,52 @@ class PropertySearchTests(unittest.TestCase):
             "https://www.nobroker.in/property/flat/123",
         )
         self.assertEqual(client.search.call_args.kwargs["include_domains"], ["nobroker.in"])
+
+    def test_magicbricks_pppfs_results_page_is_classified_as_category(self):
+        self.assertTrue(
+            _is_category_search_result(
+                "House for Sale in Nesapakkam, Chennai - 7 House in Nesapakkam",
+                "https://www.magicbricks.com/independent-house-for-sale-in-nesapakkam-chennai-pppfs",
+            )
+        )
+
+    def test_category_page_maps_and_extracts_individual_property_pages(self):
+        source_url = "https://www.magicbricks.com/independent-house-for-sale-in-nesapakkam-chennai-pppfs"
+        property_urls = [
+            "https://www.magicbricks.com/propertyDetails/2-BHK-House-29-Lac",
+            "https://www.magicbricks.com/propertyDetails/2-BHK-House-Call-Owner",
+        ]
+        client = Mock()
+        client.map.return_value = {
+            "results": [
+                source_url,
+                property_urls[0],
+                "https://other.example/property/123",
+                property_urls[1],
+            ]
+        }
+        client.extract.return_value = {
+            "results": [
+                {"url": property_urls[0], "raw_content": "2 BHK house for ₹29.5 Lac."},
+                {"url": property_urls[1], "raw_content": "2 BHK house, contact owner."},
+            ]
+        }
+
+        pages = discover_individual_property_pages(
+            client,
+            [
+                {
+                    "title": "House for Sale in Nesapakkam, Chennai - 7 House in Nesapakkam",
+                    "url": source_url,
+                }
+            ],
+        )
+
+        self.assertEqual([page["url"] for page in pages], property_urls)
+        self.assertTrue(all(page["direct_extracted"] for page in pages))
+        self.assertEqual(pages[0]["discovered_from"], source_url)
+        client.extract.assert_called_once()
+        self.assertEqual(client.map.call_args.kwargs["max_depth"], 1)
 
     def test_reports_missing_configuration_without_calling_the_provider(self):
         with patch.dict(os.environ, {"TAVILY_API_KEY": ""}):

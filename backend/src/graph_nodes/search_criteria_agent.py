@@ -210,7 +210,9 @@ _CURRENCY_AMOUNT = re.compile(
 _CATEGORY_PAGE_TITLE = re.compile(
     r"\b(?:houses|homes|flats|apartments|properties|listings)\s+"
     r"(?:for sale|for rent|to rent|for purchase|under|below|in)\b|"
-    r"\b\d+\s+(?:second[- ]hand|resale)\s+flats?\b",
+    r"\b\d+\s+(?:second[- ]hand|resale)\s+flats?\b|"
+    r"\b\d+\s+(?:independent\s+)?(?:houses?|homes?|flats?|apartments?)\s+"
+    r"(?:in|for sale|for rent)\b",
     re.IGNORECASE,
 )
 _MAX_VERIFIED_PROPERTY_RESULTS = 5
@@ -536,8 +538,12 @@ def _listing_match_status(
     minimum_bedrooms = criteria.get("min_bedroom")
     maximum_bedrooms = criteria.get("max_bedroom")
     if minimum_bedrooms is not None or maximum_bedrooms is not None:
-        bedroom_values = _explicit_counts(
-            details.get("bhk", ""), r"bhk|bed(?:room)?s?"
+        source_text = _listing_source_text(result)
+        bedroom_values = list(
+            dict.fromkeys(
+                _explicit_counts(details.get("bhk", ""), r"bhk|bed(?:room)?s?")
+                + _explicit_counts(source_text, r"bhk|bed(?:room)?s?")
+            )
         )
         if not bedroom_values:
             uncertain_reason = uncertain_reason or "bedroom_not_stated"
@@ -583,7 +589,13 @@ def _listing_match_status(
     minimum_price = criteria.get("min_price")
     maximum_price = criteria.get("max_price")
     if minimum_price is not None or maximum_price is not None:
-        amounts = _price_amounts_in_rupees(details.get("price", ""))
+        source_text = _listing_source_text(result)
+        amounts = list(
+            dict.fromkeys(
+                _price_amounts_in_rupees(details.get("price", ""))
+                + _price_amounts_in_rupees(source_text)
+            )
+        )
         if not amounts:
             uncertain_reason = uncertain_reason or "price_not_stated_or_unparseable"
         if amounts and minimum_price is not None and min(amounts) < float(minimum_price):
@@ -606,9 +618,12 @@ def _looks_like_category_page(result: Dict[str, Any]) -> bool:
     return bool(
         re.search(
             r"/(?:search|filters?|property-for-sale-in|property-for-rent-in|"
-            r"flats-for-sale|houses-for-sale|properties-for-sale)(?:/|$)",
+            r"flats-for-sale|houses-for-sale|properties-for-sale|"
+            r"independent-house-for-sale-in|independent-house-for-rent-in|"
+            r"house-for-sale-in|house-for-rent-in)(?:/|$)",
             path,
         )
+        or re.search(r"-(?:pppfs|ppprfs)(?:-|$)", path)
     )
 
 

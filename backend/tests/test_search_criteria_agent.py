@@ -151,6 +151,35 @@ class SearchCriteriaAgentTests(unittest.TestCase):
         self.assertEqual(status, "rejected")
         self.assertEqual(reason, "bedroom_range_exceeded")
 
+    def test_summary_contradictions_cannot_be_hidden_by_missing_extracted_fields(self):
+        result = {
+            "title": "House for Sale in Nesapakkam, Chennai",
+            "url": "https://listings.example/search-result",
+            "content": (
+                "3 BHK independent house for sale in Nesapakkam, Chennai, "
+                "₹1.91 Cr. Also see a 2 BHK house."
+            ),
+        }
+        criteria = {
+            "locality": "Nesapakkam",
+            "localities": ["Nesapakkam"],
+            "location_relation": "near",
+            "transaction_type": "sale",
+            "min_bedroom": 2,
+            "max_bedroom": 2,
+            "max_price": 8_000_000,
+        }
+
+        status, reason, _ = self.agent._listing_match_status(result, {}, criteria)
+
+        self.assertEqual(status, "rejected")
+        self.assertEqual(reason, "bedroom_range_exceeded")
+
+        result["content"] = "2 BHK house in Nesapakkam for sale, priced at ₹1.91 Cr."
+        status, reason, _ = self.agent._listing_match_status(result, {}, criteria)
+        self.assertEqual(status, "rejected")
+        self.assertEqual(reason, "above_maximum_price")
+
     def test_category_page_url_cannot_be_used_as_an_individual_listing_url(self):
         category = {
             "title": "Flats under 80 lakhs in Nesapakkam",
@@ -164,6 +193,18 @@ class SearchCriteriaAgentTests(unittest.TestCase):
                 False,
                 "https://portal.example/search?locality=nesapakkam",
             )
+        )
+
+    def test_magicbricks_search_url_is_not_admitted_as_an_individual_listing(self):
+        category = {
+            "title": "House for Sale in Nesapakkam, Chennai - 7 House in Nesapakkam",
+            "url": "https://www.magicbricks.com/independent-house-for-sale-in-nesapakkam-chennai-pppfs",
+            "content": "Search results for homes in Nesapakkam.",
+        }
+
+        self.assertTrue(self.agent._looks_like_category_page(category))
+        self.assertIsNone(
+            self.agent._verified_candidate_url(category, True, category["url"])
         )
 
     def test_nearby_distance_uses_radius_and_unavailable_geocoding_is_unverified(self):

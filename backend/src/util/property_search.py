@@ -3,7 +3,7 @@ import os
 import re
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 from tavily import TavilyClient
 
@@ -85,7 +85,143 @@ def search_properties(
             raise
         raise PropertySearchUnavailable("The property search provider is unavailable.") from error
 
-    return _extract_listing_pages(search_client, results)
+    results = _extract_listing_pages(search_client, results)
+    return results + discover_individual_property_pages(search_client, results)
+
+
+def discover_individual_property_pages(
+    client: Any,
+    category_results: List[Dict[str, Any]],
+    category_limit: int = 1,
+    listing_limit: int = 5,
+) -> List[Dict[str, Any]]:
+    """Map a small number of portal result pages to their direct listing pages."""
+    if not callable(getattr(client, "map", None)) or not callable(
+        getattr(client, "extract", None)
+    ):
+        return []
+
+    mapped_urls = []
+    seen_urls = set()
+    attempted_pages = 0
+    for category in category_results:
+        if not _is_category_search_result(category.get("title", ""), category.get("url", "")):
+            continue
+        if attempted_pages >= max(0, min(category_limit, 2)):
+            break
+        attempted_pages += 1
+        source_url = category["url"]
+        source_host = (urlsplit(source_url).hostname or "").casefold()
+        if not source_host:
+            continue
+        try:
+            response = client.map(
+                url=source_url,
+                max_depth=1,
+                max_breadth=20,
+                limit=30,
+                instructions=(
+                    "Find the individual property detail pages linked from the results. "
+                    "Exclude search, filter, project, and category pages."
+                ),
+                select_domains=[source_host],
+                allow_external=False,
+                timeout=20,
+            )
+        except Exception as error:
+            logger.info(
+                "Property page mapping unavailable (error=%s).",
+                type(error).__name__,
+            )
+            continue
+        raw_urls = response.get("results", []) if isinstance(response, dict) else []
+        for item in raw_urls:
+            mapped_url = item.get("url") if isinstance(item, dict) else item
+            if not isinstance(mapped_url, str):
+                continue
+            try:
+                parsed = urlsplit(mapped_url)
+                mapped_host = (parsed.hostname or "").casefold()
+            except ValueError:
+                continue
+            normalized_url = urlunsplit(
+                (parsed.scheme.lower(), parsed.netloc.lower(), parsed.path, parsed.query, "")
+            )
+            if (
+                parsed.scheme.lower() not in {"http", "https"}
+                or parsed.username is not None
+                or parsed.password is not None
+                or mapped_host != source_host
+                or normalized_url == source_url
+                or normalized_url in seen_urls
+                or _is_category_search_result("", normalized_url)
+            ):
+                continue
+            seen_urls.add(normalized_url)
+            mapped_urls.append((normalized_url, source_url, category.get("title", "")))
+            if len(mapped_urls) >= listing_limit:
+                break
+        if len(mapped_urls) >= listing_limit:
+            break
+
+    if not mapped_urls:
+        return []
+    try:
+        extraction = client.extract(
+            urls=[item[0] for item in mapped_urls],
+            extract_depth="advanced",
+            query=(
+                "Extract facts only for the single property on this exact listing page. "
+                "Ignore recommendations and nearby listings. Preserve exact BHK, asking "
+                "price, locality, area labels, and the listing title."
+            ),
+            chunks_per_source=5,
+            timeout=20,
+        )
+    except Exception as error:
+        logger.info(
+            "Mapped property page extraction unavailable (error=%s).",
+            type(error).__name__,
+        )
+        return []
+
+    extracted = extraction.get("results", []) if isinstance(extraction, dict) else []
+    extracted_by_url = {
+        item.get("url"): item.get("raw_content", "")
+        for item in extracted
+        if isinstance(item, dict)
+        and isinstance(item.get("url"), str)
+        and isinstance(item.get("raw_content"), str)
+        and item.get("raw_content", "").strip()
+    }
+    retrieved_at = datetime.now(timezone.utc).isoformat()
+    pages = []
+    for url, parent_url, parent_title in mapped_urls:
+        raw_content = extracted_by_url.get(url)
+        if not raw_content:
+            continue
+        path_title = unquote(urlsplit(url).path.rstrip("/").rsplit("/", 1)[-1])
+        title = re.sub(r"[-_]+", " ", path_title)
+        title = re.sub(r"\s+", " ", title).strip(" -_")[:200]
+        pages.append(
+            {
+                "title": title or parent_title[:200],
+                "url": url,
+                "content": raw_content[:800],
+                "raw_content": raw_content[:8000],
+                "direct_extracted": True,
+                "score": None,
+                "retrieved_at": retrieved_at,
+                "discovered_from": parent_url,
+            }
+        )
+    logger.info(
+        "Property detail page discovery | category_pages=%s | mapped_urls=%s | extracted=%s",
+        attempted_pages,
+        len(mapped_urls),
+        len(pages),
+    )
+    return pages
 
 
 def _alternate_location_terms(criteria: Dict[str, Any]) -> List[str]:
@@ -327,7 +463,12 @@ def _is_category_search_result(title: str, url: str) -> bool:
         re.search(
             r"\b(?:houses|homes|flats|apartments|properties|listings)\s+"
             r"(?:for sale|for rent|to rent|under|below|in)\b|"
-            r"/(?:search|filters?|property-for-sale|property-for-rent|flats-for-sale)(?:/|\?|$)",
+            r"\b\d+\s+(?:independent\s+)?(?:houses?|homes?|flats?|apartments?)\s+"
+            r"(?:in|for sale|for rent)\b|"
+            r"/(?:search|filters?|property-for-sale|property-for-rent|flats-for-sale|"
+            r"independent-house-for-sale-in|independent-house-for-rent-in|"
+            r"house-for-sale-in|house-for-rent-in)(?:/|\?|$)|"
+            r"-(?:pppfs|ppprfs)(?:-|\?|$)",
             combined,
         )
     )
