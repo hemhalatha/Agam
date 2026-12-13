@@ -5,6 +5,7 @@ import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import { ArrowLeft, History, MessageCircle, Send, X } from 'lucide-react'
 import { v4 as uuidv4 } from 'uuid'
 import PropertyCard from './property-card'
+import { getPropertyNarrative } from '../lib/property-card-data'
 import {
   ConversationApiError,
   getConversation,
@@ -336,12 +337,7 @@ export default function ChatbotWidget({
                 </div>
               )}
               {messages.map((message) => {
-                const verifiedProperties = (message.properties ?? []).filter(
-                  (property) => property.verification_status !== 'unverified' && property.details?.verification_status !== 'unverified',
-                )
-                const unverifiedProperties = (message.properties ?? []).filter(
-                  (property) => property.verification_status === 'unverified' || property.details?.verification_status === 'unverified',
-                )
+                const properties = message.properties ?? []
                 const renderPropertyCard = (property: PropertyListing, propertyIndex: number) => {
                   const savedItem = wishlistItems.find((item) => {
                     try {
@@ -376,18 +372,11 @@ export default function ChatbotWidget({
                               : <div className="chat-markdown-table"><table>{children}</table></div>,
                           }}
                         >
-                          {message.text}
+                          {getPropertyNarrative(message.text, properties.length > 0)}
                         </ReactMarkdown>
-                        {verifiedProperties.length > 0 && (
-                          <section className="property-result-group" aria-label="Verified matches">
-                            {unverifiedProperties.length > 0 && <h3>Verified matches</h3>}
-                            {verifiedProperties.map(renderPropertyCard)}
-                          </section>
-                        )}
-                        {unverifiedProperties.length > 0 && (
-                          <section className="property-result-group unverified" aria-label="Candidates needing verification">
-                            <h3>Candidates needing verification</h3>
-                            {unverifiedProperties.map(renderPropertyCard)}
+                        {properties.length > 0 && (
+                          <section className="property-result-group" aria-label="Property listings">
+                            {properties.map(renderPropertyCard)}
                           </section>
                         )}
                       </div>
