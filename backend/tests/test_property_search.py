@@ -6,6 +6,7 @@ from unittest.mock import patch
 from src.util.property_search import (
     PropertySearchUnavailable,
     _build_alternate_search_query,
+    resolve_individual_listing_urls,
     search_properties,
 )
 
@@ -118,6 +119,42 @@ class PropertySearchTests(unittest.TestCase):
 
         self.assertEqual(len(listings), 1)
         self.assertEqual(listings[0]["url"], "https://housing.com/chennai-home")
+
+    def test_candidate_url_resolution_ignores_categories_and_other_hosts(self):
+        client = Mock()
+        client.search.return_value = {
+            "results": [
+                {
+                    "title": "Flats for sale in Nesapakkam",
+                    "url": "https://www.nobroker.in/flats-for-sale-in-nesapakkam",
+                },
+                {
+                    "title": "2 BHK Flat in Maran Enclave for Sale in Nesapakkam",
+                    "url": "https://other.example/property/123",
+                },
+                {
+                    "title": "2 BHK Flat in Maran Enclave for Sale in Nesapakkam",
+                    "url": "https://www.nobroker.in/property/flat/123",
+                    "content": "Individual property listing.",
+                },
+            ]
+        }
+
+        resolved = resolve_individual_listing_urls(
+            [
+                {
+                    "title": "2 BHK Flat in Maran Enclave for Sale in Nesapakkam",
+                    "source_url": "https://www.nobroker.in/search?locality=nesapakkam",
+                }
+            ],
+            client=client,
+        )
+
+        self.assertEqual(
+            resolved["2 BHK Flat in Maran Enclave for Sale in Nesapakkam"]["url"],
+            "https://www.nobroker.in/property/flat/123",
+        )
+        self.assertEqual(client.search.call_args.kwargs["include_domains"], ["nobroker.in"])
 
     def test_reports_missing_configuration_without_calling_the_provider(self):
         with patch.dict(os.environ, {"TAVILY_API_KEY": ""}):

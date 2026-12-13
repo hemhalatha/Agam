@@ -31,7 +31,7 @@ class GroqModelFactoryTests(unittest.TestCase):
             api_key="test-key",
             base_url="https://example.test/v1",
             timeout=12.0,
-            max_retries=1,
+            max_retries=0,
         )
 
     def test_raises_clear_error_when_groq_key_is_missing(self):

@@ -25,6 +25,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
 DEFAULT_USER_AGENT = "AgamPropertySearch/1.0"
+DEFAULT_ATTRIBUTION = "© OpenStreetMap contributors"
 DEFAULT_NEAR_RADIUS_KM = 5.0
 _CACHE_TTL_SECONDS = 30 * 24 * 60 * 60
 _NEGATIVE_CACHE_TTL_SECONDS = 30 * 60
@@ -54,6 +55,10 @@ def near_radius_km() -> float:
         logger.warning("Invalid PROPERTY_SEARCH_NEAR_RADIUS_KM; using 5 km.")
         return DEFAULT_NEAR_RADIUS_KM
     return value
+
+
+def geocoder_attribution() -> str:
+    return os.getenv("GEOCODING_ATTRIBUTION", DEFAULT_ATTRIBUTION).strip()[:200]
 
 
 def _geocoder_config() -> tuple[str, str] | None:
@@ -138,6 +143,11 @@ def _nominatim_request_slot() -> Iterator[None]:
                     {"lock_key": _ADVISORY_LOCK_KEY},
                 )
                 connection.commit()
+            except Exception:
+                # Closing a pooled connection without releasing a session lock
+                # could strand the limiter, so force PostgreSQL to drop it.
+                connection.invalidate()
+                logger.warning("Could not release the shared Nominatim request lock.")
             finally:
                 connection.close()
         else:

@@ -231,6 +231,125 @@ def _extract_listing_pages(
     return results
 
 
+def resolve_individual_listing_urls(
+    candidates: List[Dict[str, Any]],
+    client: Optional[Any] = None,
+    api_key: Optional[str] = None,
+    limit: int = 5,
+) -> Dict[str, Dict[str, str]]:
+    """Resolve category-page candidate titles to same-portal individual pages."""
+    if not candidates:
+        return {}
+    key = api_key if api_key is not None else os.getenv("TAVILY_API_KEY", "")
+    if client is None and not key:
+        return {}
+    search_client = client if client is not None else TavilyClient(api_key=key)
+    resolved: Dict[str, Dict[str, str]] = {}
+    for candidate in candidates[: max(0, min(limit, 5))]:
+        title = str(candidate.get("title") or "").strip()
+        candidate_key = str(candidate.get("candidate_id") or title)
+        source_url = str(candidate.get("source_url") or "").strip()
+        if not title or not source_url:
+            continue
+        try:
+            hostname = (urlsplit(source_url).hostname or "").casefold()
+        except ValueError:
+            continue
+        portal_domain = next(
+            (
+                domain
+                for domain in PROPERTY_SEARCH_PREFERRED_DOMAINS
+                if hostname == domain or hostname.endswith(f".{domain}")
+            ),
+            None,
+        )
+        if portal_domain is None:
+            continue
+        query = f'"{title[:150]}" individual property listing'
+        try:
+            response = search_client.search(
+                query=query[:400],
+                search_depth="basic",
+                max_results=5,
+                country="india",
+                include_domains=[portal_domain],
+                include_answer=False,
+            )
+        except Exception as error:
+            logger.info(
+                "Individual listing URL resolution unavailable (error=%s).",
+                type(error).__name__,
+            )
+            continue
+        for result in response.get("results", []) if isinstance(response, dict) else []:
+            if not isinstance(result, dict):
+                continue
+            result_title = result.get("title")
+            url = result.get("url")
+            if not isinstance(result_title, str) or not isinstance(url, str):
+                continue
+            try:
+                parsed = urlsplit(url)
+                result_host = (parsed.hostname or "").casefold()
+            except ValueError:
+                continue
+            if (
+                parsed.scheme not in {"http", "https"}
+                or parsed.username is not None
+                or parsed.password is not None
+                or result_host != hostname
+                or url == source_url
+                or _is_category_search_result(result_title, url)
+                or _title_match_score(title, result_title) < 0.6
+            ):
+                continue
+            resolved[candidate_key] = {
+                "url": parsed.geturl(),
+                "title": result_title.strip()[:200],
+                "content": (
+                    result.get("content", "")[:800]
+                    if isinstance(result.get("content"), str)
+                    else ""
+                ),
+            }
+            break
+    logger.info(
+        "Property listing URL resolution | attempted=%s | resolved=%s",
+        min(len(candidates), max(0, min(limit, 5))),
+        len(resolved),
+    )
+    return resolved
+
+
+def _is_category_search_result(title: str, url: str) -> bool:
+    combined = f"{title} {url}".casefold()
+    return bool(
+        re.search(
+            r"\b(?:houses|homes|flats|apartments|properties|listings)\s+"
+            r"(?:for sale|for rent|to rent|under|below|in)\b|"
+            r"/(?:search|filters?|property-for-sale|property-for-rent|flats-for-sale)(?:/|\?|$)",
+            combined,
+        )
+    )
+
+
+def _title_match_score(first: str, second: str) -> float:
+    ignored = {
+        "a", "an", "and", "apartment", "apartments", "bhk", "flat", "flats",
+        "for", "house", "houses", "in", "individual", "listing", "property",
+        "sale", "the", "to", "with",
+    }
+    first_words = {
+        word for word in re.findall(r"[a-z0-9]+", first.casefold()) if word not in ignored
+    }
+    second_words = {
+        word for word in re.findall(r"[a-z0-9]+", second.casefold()) if word not in ignored
+    }
+    if not first_words or not second_words:
+        return 0.0
+    return len(first_words & second_words) / len(first_words)
+
+
 def _build_search_query(user_query: str, criteria: Dict[str, Any]) -> str:
     query = re.sub(r"\s+", " ", user_query).strip()
     if not query:

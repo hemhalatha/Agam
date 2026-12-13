@@ -49,7 +49,7 @@ class SearchCriteriaAgentTests(unittest.TestCase):
             result = self.agent.search_criteria_agent(self.state)
 
         self.assertEqual(result["messages"][0].tool_call_id, "search-1")
-        self.assertIn("couldn't update your search preferences", result["messages"][-1].content)
+        self.assertIn("kept your existing search filters", result["messages"][-1].content)
         self.assertNotIn("parser detail", result["messages"][-1].content)
 
     def test_explicit_clear_removes_only_selected_saved_preference(self):
@@ -104,36 +104,353 @@ class SearchCriteriaAgentTests(unittest.TestCase):
         self.assertEqual(criteria["locality"], "Nesapakkam")
         self.assertEqual(criteria["localities"], ["Nesapakkam"])
 
+    def test_missing_fact_is_unverified_but_explicit_constraint_violation_is_rejected(self):
+        result = {
+            "title": "2 BHK independent house in Chennai",
+            "url": "https://listings.example/home-1",
+            "content": "2 BHK independent house in Chennai, for sale.",
+        }
+        criteria = {
+            "city": "Chennai",
+            "min_bedroom": 2,
+            "max_price": 8_000_000,
+            "transaction_type": "sale",
+        }
+
+        status, reason, _ = self.agent._listing_match_status(
+            result,
+            {"exact_location": "Chennai", "bhk": "2 BHK", "transaction_type": "sale"},
+            criteria,
+        )
+        self.assertEqual(status, "unverified")
+        self.assertEqual(reason, "price_not_stated_or_unparseable")
+
+        status, reason, _ = self.agent._listing_match_status(
+            result,
+            {
+                "exact_location": "Chennai",
+                "bhk": "2 BHK",
+                "transaction_type": "sale",
+                "price": "₹1 crore",
+            },
+            criteria,
+        )
+        self.assertEqual(status, "rejected")
+        self.assertEqual(reason, "above_maximum_price")
+
+        status, reason, _ = self.agent._listing_match_status(
+            result,
+            {
+                "exact_location": "Chennai",
+                "bhk": "2-3 BHK",
+                "transaction_type": "sale",
+                "price": "₹70 Lakhs",
+            },
+            {**criteria, "max_bedroom": 2},
+        )
+        self.assertEqual(status, "rejected")
+        self.assertEqual(reason, "bedroom_range_exceeded")
+
+    def test_category_page_url_cannot_be_used_as_an_individual_listing_url(self):
+        category = {
+            "title": "Flats under 80 lakhs in Nesapakkam",
+            "url": "https://portal.example/search?locality=nesapakkam",
+            "content": "A 2 BHK house in Nesapakkam. ₹60 lakhs.",
+        }
+
+        self.assertIsNone(
+            self.agent._verified_candidate_url(
+                category,
+                False,
+                "https://portal.example/search?locality=nesapakkam",
+            )
+        )
+
+    def test_nearby_distance_uses_radius_and_unavailable_geocoding_is_unverified(self):
+        result = {
+            "title": "2 BHK house in KK Nagar, Chennai",
+            "url": "https://listings.example/home-kk",
+            "content": "2 BHK house in KK Nagar, Chennai for sale.",
+        }
+        details = {
+            "exact_location": "KK Nagar, Chennai",
+            "bhk": "2 BHK",
+            "transaction_type": "sale",
+        }
+        criteria = {
+            "locality": "Nesapakkam",
+            "localities": ["Nesapakkam"],
+            "location_relation": "near",
+            "city": "Chennai",
+            "transaction_type": "sale",
+            "min_bedroom": 2,
+        }
+        with patch.object(self.agent, "geocode_locality", return_value=object()), patch.object(
+            self.agent, "distance_km", return_value=6.2
+        ), patch.object(self.agent, "near_radius_km", return_value=5.0):
+            status, reason, distance = self.agent._listing_match_status(
+                result, details, criteria
+            )
+        self.assertEqual((status, reason), ("rejected", "outside_nearby_radius"))
+        self.assertEqual(distance, 6.2)
+
+        with patch.object(self.agent, "geocode_locality", return_value=None):
+            status, reason, distance = self.agent._listing_match_status(
+                result, details, criteria
+            )
+        self.assertEqual((status, reason), ("unverified", "nearby_distance_unavailable"))
+        self.assertIsNone(distance)
+
+    def test_fact_evidence_must_quote_its_value_from_the_candidate_block(self):
+        facts = self.agent.PropertyListingFacts(
+            source_index=0,
+            is_specific_listing=True,
+            candidate_text="2 BHK house in Chennai for ₹60 lakhs.",
+            bhk="3 BHK",
+            field_evidence={"bhk": "2 BHK"},
+        )
+
+        values, evidence = self.agent._ground_listing_facts(
+            facts, facts.candidate_text, "https://portal.example/home"
+        )
+
+        self.assertEqual(values, {})
+        self.assertEqual(evidence, {})
+
+    def test_bedroom_bounds_are_preserved_as_exact_minimum_or_range(self):
+        examples = (
+            ("Find exactly 2 BHK in Chennai", 2, 2),
+            ("Find up to 2 BHK in Chennai", None, 2),
+            ("Find 2-3 BHK in Chennai", 2, 3),
+            ("Find at least 3 BHK in Chennai", 3, None),
+        )
+        for request, minimum, maximum in examples:
+            state = {
+                **self.state,
+                "messages": [
+                    self.state["messages"][0].copy(
+                        update={
+                            "tool_calls": [
+                                {
+                                    "name": "ToSearchAgent",
+                                    "args": {"request": request},
+                                    "id": "search-bedrooms",
+                                }
+                            ]
+                        }
+                    )
+                ],
+            }
+            parser = Mock()
+            parser.invoke.return_value = self.agent.SearchCriteriaObject(city="Chennai")
+            with self.subTest(request=request), patch.object(
+                self.agent, "structured_llm", parser
+            ), patch.object(self.agent, "search_properties", return_value=[]) as search:
+                self.agent.search_criteria_agent(state)
+            criteria = search.call_args.args[1]
+            self.assertEqual(criteria.get("min_bedroom"), minimum)
+            self.assertEqual(criteria.get("max_bedroom"), maximum)
+
+    def test_category_candidates_are_segmented_and_constraints_are_never_bypassed(self):
+        from langchain_core.messages import AIMessage
+
+        request = "Find exactly 2 BHK houses for sale in Nesapakkam under 80 lakhs"
+        state = {
+            "messages": [
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "ToSearchAgent",
+                            "args": {"request": request},
+                            "id": "segmented-results",
+                        }
+                    ],
+                )
+            ]
+        }
+        parser = Mock()
+        parser.invoke.return_value = self.agent.SearchCriteriaObject(
+            locality="Nesapakkam",
+            localities=["Nesapakkam"],
+            city="Chennai",
+            transaction_type="sale",
+            max_price=8_000_000,
+            min_bedroom=2,
+        )
+        page_blocks = [
+            "2 BHK independent house for sale in Nesapakkam, Chennai. Price ₹70 Lakhs.",
+            "2 BHK independent house for sale in Nesapakkam, Chennai. Price not stated.",
+            "3 BHK independent house for sale in Nesapakkam, Chennai. Price ₹70 Lakhs.",
+        ]
+        source = {
+            "title": "Properties for Sale Below 80 Lakhs in Nesapakkam",
+            "url": "https://nobroker.in/search?locality=nesapakkam",
+            "content": "\n".join(page_blocks),
+            "raw_content": "\n".join(page_blocks),
+            "direct_extracted": True,
+            "retrieved_at": "2026-12-12T12:00:00+00:00",
+        }
+        facts = []
+        for index, (block, bedrooms, price) in enumerate(
+            ((page_blocks[0], "2 BHK", "₹70 Lakhs"),
+             (page_blocks[1], "2 BHK", ""),
+             (page_blocks[2], "3 BHK", "₹70 Lakhs"))
+        ):
+            evidence = {
+                "exact_location": "Nesapakkam, Chennai",
+                "bhk": bedrooms,
+                "transaction_type": "for sale",
+            }
+            if price:
+                evidence["price"] = price
+            facts.append(
+                self.agent.PropertyListingFacts(
+                    source_index=0,
+                    is_specific_listing=False,
+                    page_type="category_page",
+                    candidate_title=f"{bedrooms} house in Nesapakkam option {index + 1}",
+                    candidate_text=block,
+                    exact_location="Nesapakkam, Chennai",
+                    bhk=bedrooms,
+                    transaction_type="sale",
+                    price=price,
+                    field_evidence=evidence,
+                )
+            )
+        fact_parser = Mock()
+        fact_parser.invoke.return_value = self.agent.PropertyListingFactsResponse(
+            listings=facts
+        )
+        resolution = {
+            str(index): {
+                "url": f"https://nobroker.in/property/house/{index + 1}",
+                "title": item.candidate_title,
+                "content": item.candidate_text,
+            }
+            for index, item in enumerate(facts)
+        }
+        with patch.object(self.agent, "structured_llm", parser), patch.object(
+            self.agent, "search_properties", return_value=[source]
+        ), patch.object(self.agent, "listing_details_llm", fact_parser), patch.object(
+            self.agent,
+            "resolve_individual_listing_urls",
+            return_value=resolution,
+        ):
+            result = self.agent.search_criteria_agent(state)
+
+        properties = result["property_results"]
+        self.assertEqual(len(properties), 2)
+        self.assertEqual(properties[0]["verification_status"], "verified")
+        self.assertEqual(properties[0]["details"]["price"], "₹70 Lakhs")
+        self.assertEqual(properties[1]["verification_status"], "unverified")
+        self.assertNotIn("price", properties[1]["details"])
+        self.assertEqual(properties[0]["url"], "https://nobroker.in/property/house/1")
+        self.assertEqual(
+            properties[0]["details"]["field_evidence"]["price"]["source_url"],
+            source["url"],
+        )
+        self.assertIn("Candidates needing verification", result["messages"][-1].content)
+
     def test_returns_only_search_results_with_source_links(self):
         criteria = self.agent.SearchCriteriaObject(city="Chennai")
         parser = Mock()
         parser.invoke.return_value = criteria
+        page_text = (
+            "2 BHK independent house for sale in Chennai. Price ₹60 Lakhs."
+        )
         listings = [
             {
-                "title": "Chennai homes",
-                "content": "A two bedroom flat is listed.",
+                "title": "2 BHK Independent House for sale in Chennai",
+                "content": page_text,
                 "url": "https://listings.example/chennai",
                 "retrieved_at": "2026-11-28T12:00:00+00:00",
+                "raw_content": page_text,
+                "direct_extracted": True,
             }
         ]
+        facts = self.agent.PropertyListingFacts(
+            source_index=0,
+            is_specific_listing=True,
+            candidate_title=listings[0]["title"],
+            candidate_text=page_text,
+            exact_location="Chennai",
+            bhk="2 BHK",
+            transaction_type="sale",
+            price="₹60 Lakhs",
+            field_evidence={
+                "exact_location": "Chennai",
+                "bhk": "2 BHK",
+                "transaction_type": "for sale",
+                "price": "₹60 Lakhs",
+            },
+        )
+        property_parser = Mock()
+        property_parser.invoke.return_value = self.agent.PropertyListingFactsResponse(
+            listings=[facts]
+        )
+        state = {
+            **self.state,
+            "messages": [
+                self.state["messages"][0].copy(
+                    update={
+                        "tool_calls": [
+                            {
+                                "name": "ToSearchAgent",
+                                "args": {"request": "2 BHK house for sale in Chennai"},
+                                "id": "search-chennai",
+                            }
+                        ]
+                    }
+                )
+            ],
+        }
         with patch.object(self.agent, "structured_llm", parser), patch.object(
             self.agent, "search_properties", return_value=listings
-        ):
-            result = self.agent.search_criteria_agent(self.state)
+        ), patch.object(self.agent, "listing_details_llm", property_parser):
+            result = self.agent.search_criteria_agent(state)
 
         response = result["messages"][-1].content
         self.assertIn("https://listings.example/chennai", response)
-        self.assertIn("2026-11-28T12:00:00+00:00", response)
-        self.assertIn("verify prices and availability", response)
-        self.assertNotIn("property listings were found", response)
+        self.assertIn("confirm current price and availability", response)
+        self.assertEqual(result["property_results"][0]["verification_status"], "verified")
         self.assertEqual(
             result["property_results"],
             [
                 {
-                    "title": "Chennai homes",
+                    "title": listings[0]["title"],
                     "url": "https://listings.example/chennai",
-                    "summary": "A two bedroom flat is listed.",
+                    "summary": page_text,
                     "retrieved_at": "2026-11-28T12:00:00+00:00",
+                    "details": {
+                        "exact_location": "Chennai",
+                        "bhk": "2 BHK",
+                        "transaction_type": "sale",
+                        "price": "₹60 Lakhs",
+                        "field_evidence": {
+                            "exact_location": {
+                                "source_url": "https://listings.example/chennai",
+                                "quote": "Chennai",
+                            },
+                            "bhk": {
+                                "source_url": "https://listings.example/chennai",
+                                "quote": "2 BHK",
+                            },
+                            "transaction_type": {
+                                "source_url": "https://listings.example/chennai",
+                                "quote": "for sale",
+                            },
+                            "price": {
+                                "source_url": "https://listings.example/chennai",
+                                "quote": "₹60 Lakhs",
+                            },
+                        },
+                        "source_coverage": "full",
+                        "verification_status": "verified",
+                        "verification_notes": [],
+                    },
+                    "verification_status": "verified",
+                    "verification_notes": [],
                 }
             ],
         )
