@@ -47,7 +47,7 @@ test('maps a complete candidate to its source title, price, and sourced specific
   ])
 })
 
-test('uses an explicit portal heading when the API title is a PDP URL slug and hides unsourced fields', () => {
+test('uses an explicit portal heading when the API title is a PDP URL slug and hides only unavailable fields', () => {
   const property: PropertyListing = {
     title: 'kamalam pleasanta porur chennai pdpid 12345678',
     url: 'https://portal.example/property/kamalam-pleasanta-porur-pdpid-12345678',
@@ -72,10 +72,66 @@ test('uses an explicit portal heading when the API title is a PDP URL slug and h
   const card = mapPropertyCardData(property)
 
   assert.equal(card.title, 'Kamalam Pleasanta')
-  assert.equal(card.price, undefined)
-  assert.deepEqual(card.facts.map(({ field }) => field), ['bhk', 'exact_location'])
+  assert.equal(card.price, '₹80 Lakh')
+  assert.deepEqual(card.facts.map(({ field }) => field), [
+    'bhk',
+    'area',
+    'exact_location',
+    'transaction_type',
+  ])
   assert.equal(JSON.stringify(card).includes('12345678'), false)
   assert.equal(JSON.stringify(card).includes('Needs verification'), false)
+})
+
+test('maps portal-extracted card details even when per-field quotes are absent', () => {
+  const card = mapPropertyCardData({
+    title: 'Kamalam Pleasanta, Porur, Chennai',
+    url: sourceUrl,
+    summary: '2 BHK apartment for sale. Ready to Move.',
+    details: {
+      bhk: '2 BHK',
+      property_type: 'Apartment',
+      area: '980 sqft built-up area',
+      exact_location: 'Porur, Chennai',
+      transaction_type: 'Sale',
+      price: '₹80 Lakh',
+      furnishing: 'Ready to Move',
+    },
+  })
+
+  assert.equal(card.title, 'Kamalam Pleasanta, Porur, Chennai')
+  assert.equal(card.price, '₹80 Lakh')
+  assert.equal(card.status, 'Ready to Move')
+  assert.deepEqual(card.facts.map(({ field, value }) => [field, value]), [
+    ['bhk', '2 BHK'],
+    ['property_type', 'Apartment'],
+    ['area', '980 sqft built-up area'],
+    ['exact_location', 'Porur, Chennai'],
+    ['transaction_type', 'Sale'],
+  ])
+  assert.deepEqual(card.evidence, [])
+})
+
+test('keeps a partially populated card visible without placeholders or generic headings', () => {
+  const card = mapPropertyCardData({
+    title: 'listingid 987654',
+    url: sourceUrl,
+    summary: '# Galaxy Homes\n2 BHK apartment in Porur.',
+    details: {
+      bhk: '2 BHK',
+      property_type: 'Overall',
+      exact_location: null,
+      price: 'Price not confirmed',
+      field_evidence: {},
+    },
+  })
+
+  assert.equal(card.title, 'Galaxy Homes')
+  assert.equal(card.price, undefined)
+  assert.equal(card.status, undefined)
+  assert.deepEqual(card.facts.map(({ field, value }) => [field, value]), [
+    ['bhk', '2 BHK'],
+  ])
 })
 
 test('does not substitute a URL slug when no portal title can be identified', () => {

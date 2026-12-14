@@ -32,7 +32,10 @@ export default function PropertyCard({ property, savedItem, onSave, onRemove }: 
     <article className="property-card">
       <div className="property-card-content">
         <header className="property-card-header">
-          {card.title && <h3>{card.title}</h3>}
+          <div className="property-card-heading">
+            {card.title && <h3>{card.title}</h3>}
+            {card.status && <span className="property-card-status">{card.status}</span>}
+          </div>
           {card.price && (
             <div className="property-card-price">
               <span>{card.priceLabel}</span>

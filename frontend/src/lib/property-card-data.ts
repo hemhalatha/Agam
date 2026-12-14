@@ -27,7 +27,7 @@ export type PropertyCardFact = {
   field: FactField
   label: string
   value: string
-  evidence: PropertyFieldEvidence
+  evidence?: PropertyFieldEvidence
 }
 
 export type PropertyCardEvidence = {
@@ -40,23 +40,24 @@ export type PropertyCardViewData = {
   title?: string
   price?: string
   priceLabel?: string
+  status?: string
   facts: PropertyCardFact[]
   evidence: PropertyCardEvidence[]
   locationEvidence: PropertyLocationEvidence[]
 }
 
-function hasSourceEvidence(
-  value: unknown,
-  evidence: PropertyFieldEvidence | undefined,
-): value is string {
-  return (
-    typeof value === 'string' &&
-    value.trim().length > 0 &&
-    typeof evidence?.quote === 'string' &&
-    evidence.quote.trim().length > 0 &&
-    typeof evidence.source_url === 'string' &&
-    evidence.source_url.trim().length > 0
-  )
+function displayablePortalValue(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  const normalized = normalizeWords(trimmed)
+  if (
+    !trimmed ||
+    /^(?:(?:price|location|area|property details?)\s+)?not\s+(?:found|available|stated|confirmed|provided|saved|specified)\b.*|^(?:unknown|n\s*a|none|null|undefined|overall)$/i.test(normalized) ||
+    /(?:https?:\/\/|www\.|\b(?:pdpid|pppid|propid|propertyid|listingid)\b)/i.test(trimmed)
+  ) {
+    return undefined
+  }
+  return trimmed
 }
 
 function normalizeWords(value: string): string {
@@ -85,11 +86,11 @@ function isUrlArtifact(value: string, url: string): boolean {
 
 function isReadablePortalTitle(value: string, url: string): boolean {
   const title = value.trim().replace(/^(?:title|property name|project name)\s*:\s*/i, '')
-  if (!title || title.length > 140 || isUrlArtifact(title, url)) return false
-  if (/^(?:available|located|experience|discover|planning|find|enjoy|this property|this house)\b/i.test(title)) {
+  if (!title || title.length > 200 || isUrlArtifact(title, url)) return false
+  if (/^(?:overall|ready to move|available|located|experience|discover|planning|find|enjoy|this property|this house)\b/i.test(title)) {
     return false
   }
-  return title.split(/\s+/).length <= 18 && !/[.!?].\S/.test(title)
+  return true
 }
 
 function titleFromSourceExcerpt(
@@ -145,40 +146,44 @@ export function mapPropertyCardData(property: PropertyListing): PropertyCardView
       ? rawEvidence as Record<string, PropertyFieldEvidence>
       : {}
   const facts = FACT_FIELDS.flatMap(([field, label]) => {
-    const value = details?.[field as FactField]
+    const value = displayablePortalValue(details?.[field as FactField])
     const evidence = evidenceByField[field]
     if (field === 'exact_location' && details?.location_provenance?.status === 'conflicting') {
       return []
     }
-    return hasSourceEvidence(value, evidence)
-      ? [{ field, label, value: value.trim(), evidence }]
-      : []
+    if (!value || (field === 'furnishing' && /^(?:ready to move|under construction)$/i.test(value))) {
+      return []
+    }
+    return [{ field, label, value, ...(isFieldEvidence(evidence) ? { evidence } : {}) }]
   })
 
-  const priceEvidence = evidenceByField.price
-  const price = hasSourceEvidence(details?.price, priceEvidence) ? details.price.trim() : undefined
-  const transactionEvidence = evidenceByField.transaction_type
-  const transaction = hasSourceEvidence(details?.transaction_type, transactionEvidence)
-    ? details.transaction_type.toLowerCase()
-    : ''
+  const price = displayablePortalValue(details?.price)
+  const transaction = displayablePortalValue(details?.transaction_type)?.toLowerCase() ?? ''
   const priceLabel = transaction.includes('rent')
     ? 'Rent'
     : transaction.includes('sale') || transaction.includes('sell')
       ? 'Asking price'
       : 'Price'
+  const explicitStatus = displayablePortalValue(
+    details?.property_status ?? details?.status,
+  )
+  const furnishingStatus = displayablePortalValue(details?.furnishing)
+  const status = explicitStatus ?? (
+    furnishingStatus && /^(?:ready to move|under construction)$/i.test(furnishingStatus)
+      ? furnishingStatus
+      : undefined
+  )
 
   const displayedFields = new Set([
     ...facts.map(({ field }) => field),
     ...(price ? ['price'] : []),
+    ...(status && !explicitStatus && furnishingStatus ? ['furnishing'] : []),
   ])
   const evidence = Object.entries(evidenceByField).flatMap(([field, item]) => {
     if (
       !displayedFields.has(field) ||
-      typeof item?.quote !== 'string' ||
-      !item.quote.trim() ||
-      /\b(?:pdpid|pppid|propid|propertyid|listingid)\b/i.test(item.quote) ||
-      typeof item.source_url !== 'string' ||
-      !item.source_url.trim()
+      !isFieldEvidence(item) ||
+      /\b(?:pdpid|pppid|propid|propertyid|listingid)\b/i.test(item.quote)
     ) {
       return []
     }
@@ -194,10 +199,20 @@ export function mapPropertyCardData(property: PropertyListing): PropertyCardView
     title: getDisplayTitle(property),
     price,
     priceLabel: price ? priceLabel : undefined,
+    status,
     facts,
     evidence,
     locationEvidence,
   }
+}
+
+function isFieldEvidence(value: unknown): value is PropertyFieldEvidence {
+  if (typeof value !== 'object' || value === null) return false
+  const candidate = value as Partial<PropertyFieldEvidence>
+  return Boolean(
+    typeof candidate.quote === 'string' && candidate.quote.trim() &&
+    typeof candidate.source_url === 'string' && candidate.source_url.trim(),
+  )
 }
 
 function isLocationEvidence(value: unknown): value is PropertyLocationEvidence {

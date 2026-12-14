@@ -608,7 +608,9 @@
 
 .property-card-content { min-width: 0; }
 .property-card-header { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 24px; }
+.property-card-heading { display: grid; justify-items: start; gap: 8px; }
 .property-card h3 { margin: 0; color: #203a2b; font-size: clamp(17px, 2vw, 21px); font-weight: 650; letter-spacing: -.025em; line-height: 1.35; overflow-wrap: anywhere; }
+.property-card-status { display: inline-flex; align-items: center; min-height: 23px; padding: 0 9px; border: 1px solid #dce9df; border-radius: 999px; color: #587463; background: #f4f8f4; font-size: 10px; font-weight: 650; letter-spacing: .025em; }
 .property-card-price { display: flex; max-width: 220px; flex-direction: column; align-items: flex-end; gap: 3px; text-align: right; }
 .property-card-price span { color: #738078; font-size: 10px; font-weight: 700; letter-spacing: .09em; text-transform: uppercase; }
 .property-card-price strong { color: #176345; font-size: clamp(19px, 2.4vw, 26px); font-weight: 700; letter-spacing: -.035em; line-height: 1.2; overflow-wrap: anywhere; }
@@ -628,7 +630,7 @@
 .property-view-listing:hover { border-color: #104b34; background: #104b34; }
 .property-card-actions a:focus-visible,
 .property-save-button:focus-visible { outline: 3px solid #d89a5a; outline-offset: 2px; }
-.property-save-button { display: inline-flex; min-height: 40px; align-items: center; justify-content: center; gap: 7px; padding: 0 12px; border: 1px solid #d5dfd5; border-radius: 10px; color: #315b45; background: #fff; cursor: pointer; font-size: 11px; font-weight: 600; }
+.property-save-button { appearance: none; display: inline-flex; width: 100%; min-height: 42px; align-items: center; justify-content: center; gap: 7px; padding: 0 12px; border: 1px solid #d5dfd5; border-radius: 10px; color: #315b45; background: #fff; cursor: pointer; font-family: inherit; font-size: 12px; font-weight: 650; line-height: 1.2; white-space: nowrap; }
 .property-save-button:hover { background: #edf4ed; }
 .property-save-button.is-saved { border-color: #c7dfcf; color: #285b46; background: #eef6ef; }
 .property-save-button:disabled { cursor: wait; opacity: .6; }

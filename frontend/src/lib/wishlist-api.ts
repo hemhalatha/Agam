@@ -38,6 +38,8 @@ export type PropertyDetails = {
   source_coverage?: 'full' | 'snippet' | null
   verification_status?: 'verified' | 'unverified' | null
   verification_notes?: string[]
+  status?: string | null
+  property_status?: string | null
   exact_location?: string | null
   location_provenance?: PropertyLocationProvenance | null
   bhk?: string | null
