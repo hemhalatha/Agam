@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 import re
 import unicodedata
 from collections import Counter
@@ -30,6 +31,7 @@ from src.util.llm import (
     create_fallback_chat_model,
     with_provider_fallback,
 )
+from src.util.property_extraction import run_adaptive_property_extraction
 from src.util.timing import timed_step
 
 load_dotenv()
@@ -99,17 +101,28 @@ structured_llm = with_provider_fallback(
     "search_criteria",
     fallback_on_schema_error=True,
 )
-listing_details_llm = with_provider_fallback(
-    model.with_structured_output(
-        PropertyListingFactsResponse, method="json_mode"
-    ),
-    fallback_model.with_structured_output(
-        PropertyListingFactsResponse, method="function_calling"
-    )
+def _property_output_limit() -> int:
+    try:
+        return min(8192, max(1024, int(os.getenv("PROPERTY_EXTRACTION_MAX_OUTPUT_TOKENS", "4096"))))
+    except (TypeError, ValueError):
+        return 4096
+
+
+_property_model = model.copy(update={"max_tokens": _property_output_limit()})
+listing_details_llm = _property_model.with_structured_output(
+    PropertyListingFactsResponse, method="json_mode", include_raw=True
+)
+_property_fallback_model = (
+    fallback_model.copy(update={"max_tokens": _property_output_limit()})
     if fallback_model
-    else None,
-    "property_details",
-    fallback_on_schema_error=True,
+    else None
+)
+listing_details_fallback_llm = (
+    _property_fallback_model.with_structured_output(
+        PropertyListingFactsResponse, method="function_calling", include_raw=True
+    )
+    if _property_fallback_model
+    else None
 )
 
 SYSTEM_MESSAGE = Path(__file__).with_name("search_agent.md").read_text(encoding="utf-8")
@@ -846,15 +859,29 @@ def _format_search_preferences(criteria: Dict[str, Any]) -> str:
 
 
 def _compact_property_text(page_text: str, max_chars: int) -> str:
-    """Keep fact-bearing excerpts from across a page for a bounded retry."""
+    """Keep deduplicated, visible fact-bearing excerpts from a source page."""
+    page_text = re.sub(
+        r"<(script|style|noscript)\b[^>]*>.*?</\1\s*>",
+        " ",
+        page_text,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    page_text = re.sub(r"<!--.*?-->", " ", page_text, flags=re.DOTALL)
+    page_text = re.sub(r"<[^>]*>", " ", unescape(page_text))
+    page_text = re.sub(r"\s+", " ", page_text).strip()
     segments = [
         segment.strip()
         for segment in re.split(r"(?<=[.!?;])\s+|[\r\n]+", page_text)
         if segment.strip()
     ]
-    relevant_segments = [
-        segment for segment in segments if _PROPERTY_FACT_SIGNAL.search(segment)
-    ]
+    unique_segments = []
+    seen_segments = set()
+    for segment in segments:
+        normalized = _normalize_text(segment)
+        if normalized and normalized not in seen_segments:
+            seen_segments.add(normalized)
+            unique_segments.append(segment)
+    relevant_segments = [segment for segment in unique_segments if _PROPERTY_FACT_SIGNAL.search(segment)]
     excerpt = "\n".join(relevant_segments or [page_text])
     return excerpt[:max_chars]
 
@@ -1071,89 +1098,22 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
         extraction_partial = False
         try:
             with timed_step("model.property_details", config):
-                try:
-                    extracted = listing_details_llm.invoke(
-                        [
-                            {"role": "system", "content": PROPERTY_FACTS_PROMPT},
-                            {
-                                "role": "user",
-                                "content": json.dumps(
-                                    sources, ensure_ascii=False, separators=(",", ":")
-                                ),
-                            },
-                        ],
-                        config=config,
-                    )
-                    listing_facts = (
-                        extracted.listings
-                        if hasattr(extracted, "listings")
-                        else extracted.get("listings", [])
-                    )
-                except Exception as error:
-                    if getattr(error, "status_code", None) != 413:
-                        raise
-
-                    logger.warning(
-                        "Property detail request was too large; retrying in compact batches."
-                    )
-                    listing_facts = []
-                    compact_batch_size = 3
-                    compact_text_limit = 2000
-                    compact_batch_failures = 0
-                    compact_batch_successes = 0
-                    for batch_start in range(0, len(sources), compact_batch_size):
-                        batch_number = batch_start // compact_batch_size + 1
-                        compact_sources = [
-                            {
-                                **source,
-                                "page_text": _compact_property_text(
-                                    source["page_text"], compact_text_limit
-                                ),
-                            }
-                            for source in sources[
-                                batch_start : batch_start + compact_batch_size
-                            ]
-                        ]
-                        try:
-                            with timed_step(
-                                f"model.property_details.compact_batch_{batch_number}",
-                                config,
-                            ):
-                                batch_extracted = listing_details_llm.invoke(
-                                    [
-                                        {
-                                            "role": "system",
-                                            "content": PROPERTY_FACTS_PROMPT,
-                                        },
-                                        {
-                                            "role": "user",
-                                            "content": json.dumps(
-                                                compact_sources,
-                                                ensure_ascii=False,
-                                                separators=(",", ":"),
-                                            ),
-                                        },
-                                    ],
-                                    config=config,
-                                )
-                        except Exception as batch_error:
-                            compact_batch_failures += 1
-                            logger.warning(
-                                "Property detail batch %s failed; retaining other verified results (error=%s, status=%s).",
-                                batch_number,
-                                type(batch_error).__name__,
-                                getattr(batch_error, "status_code", None),
-                            )
-                            continue
-
-                        compact_batch_successes += 1
-                        listing_facts.extend(
-                            batch_extracted.listings
-                            if hasattr(batch_extracted, "listings")
-                            else batch_extracted.get("listings", [])
-                        )
-                    extraction_failed = compact_batch_successes == 0
-                    extraction_partial = compact_batch_failures > 0 and not extraction_failed
+                extraction = run_adaptive_property_extraction(
+                    sources=sources,
+                    primary=listing_details_llm,
+                    fallback=listing_details_fallback_llm,
+                    system_prompt=PROPERTY_FACTS_PROMPT,
+                    config=config,
+                    logger=logger,
+                )
+                listing_facts = extraction["listings"]
+                extraction_failed = (
+                    bool(sources) and extraction["metrics"]["successful_batches"] == 0
+                )
+                extraction_partial = (
+                    extraction["metrics"]["failed_batches"] > 0
+                    and not extraction_failed
+                )
             for facts in listing_facts:
                 if not isinstance(facts, PropertyListingFacts):
                     facts = PropertyListingFacts.parse_obj(facts)
