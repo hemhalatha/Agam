@@ -1,8 +1,9 @@
 import json
 import logging
 import re
-from html import unescape
+import unicodedata
 from collections import Counter
+from html import unescape
 from pathlib import Path
 from typing import Any, Dict, List, Literal
 from urllib.parse import urlsplit
@@ -221,8 +222,19 @@ _MAX_CANDIDATE_TEXT_LENGTH = 1800
 _NON_LOCALITY_NAMES = {"india", "bharat"}
 
 
+def _visible_source_text(value: str) -> str:
+    return re.sub(r"<[^>]*>", " ", unescape(value))
+
+
 def _normalize_text(value: str) -> str:
-    return " ".join(re.findall(r"[a-z0-9]+", value.casefold()))
+    visible_text = _visible_source_text(value)
+    decomposed = unicodedata.normalize("NFKD", visible_text.casefold())
+    without_marks = "".join(
+        character
+        for character in decomposed
+        if not unicodedata.category(character).startswith("M")
+    )
+    return " ".join(re.findall(r"[^\W_]+", without_marks, flags=re.UNICODE))
 
 
 def _contains_location_phrase(source: str, target: str) -> bool:
@@ -240,6 +252,98 @@ def _listing_source_text(result: Dict[str, Any]) -> str:
 
 def _text_contains_quote(source_text: str, quote: str) -> bool:
     return bool(quote.strip()) and _normalize_text(quote) in _normalize_text(source_text)
+
+
+_EMAIL_IN_LOG = re.compile(r"\b[^\s@]+@[^\s@]+\.[^\s@]+\b")
+_PHONE_IN_LOG = re.compile(r"(?<!\w)\+?\d[\d\s().-]{7,}\d(?!\w)")
+_PORTAL_ID_IN_LOG = re.compile(
+    r"\b(?:pdpid|pppid|propid|propertyid|listingid)\b[\s_:#-]*[\w-]+",
+    re.IGNORECASE,
+)
+
+
+def _safe_candidate_log_text(value: Any, field: str = "") -> str:
+    if field == "contact_details":
+        return "[redacted]" if value else ""
+    text = str(value or "")
+    text = _EMAIL_IN_LOG.sub("[redacted email]", text)
+    text = _PHONE_IN_LOG.sub("[redacted phone]", text)
+    text = _PORTAL_ID_IN_LOG.sub("[portal id]", text)
+    return text[:240]
+
+
+def _candidate_source_reference(source_url: Any, source_index: Any) -> str:
+    try:
+        hostname = (
+            urlsplit(str(source_url or "")).hostname or "unknown-source"
+        ).casefold()
+    except (TypeError, ValueError):
+        hostname = "unknown-source"
+    return f"{source_index}@{hostname}"
+
+
+def _log_candidate_decision(
+    *,
+    event: str,
+    source_index: Any,
+    source_url: str,
+    title: str,
+    fields: Dict[str, Any],
+    evidence: Dict[str, Any],
+    verification_status: str,
+    rejection_reason: str | None,
+) -> None:
+    source_ref = _candidate_source_reference(source_url, source_index)
+    safe_fields = {
+        field: _safe_candidate_log_text(value, field)
+        for field, value in fields.items()
+        if value not in (None, "")
+    }
+    safe_evidence = {}
+    for field, claim in evidence.items():
+        if isinstance(claim, dict):
+            quote = claim.get("quote")
+            evidence_url = claim.get("source_url", source_url)
+        else:
+            quote = claim
+            evidence_url = source_url
+        if not isinstance(quote, str) or not quote.strip():
+            continue
+        safe_evidence[field] = {
+            "source": _candidate_source_reference(evidence_url, source_index),
+            "quote": _safe_candidate_log_text(quote),
+        }
+    logger.info(
+        "Property candidate | event=%s | source=%s | title=%s | extracted_fields=%s | source_evidence=%s | verification_status=%s | rejection_reason=%s",
+        event,
+        source_ref,
+        _safe_candidate_log_text(title),
+        json.dumps(safe_fields, ensure_ascii=False, sort_keys=True),
+        json.dumps(safe_evidence, ensure_ascii=False, sort_keys=True),
+        verification_status,
+        rejection_reason or "none",
+    )
+
+
+def _log_extracted_candidate(
+    facts: PropertyListingFacts,
+    source: Dict[str, Any] | None,
+    *,
+    event: str,
+    verification_status: str,
+    rejection_reason: str | None,
+) -> None:
+    source = source or {}
+    _log_candidate_decision(
+        event=event,
+        source_index=facts.source_index,
+        source_url=source.get("url", ""),
+        title=facts.candidate_title or source.get("title", ""),
+        fields=facts.dict(include=set(PROPERTY_FACT_LENGTHS)),
+        evidence=facts.field_evidence,
+        verification_status=verification_status,
+        rejection_reason=rejection_reason,
+    )
 
 
 def _verified_candidate_url(
@@ -314,6 +418,8 @@ def _ground_listing_facts(
 
 
 def _evidence_supports_value(field: str, value: str, quote: str) -> bool:
+    value = _visible_source_text(value)
+    quote = _visible_source_text(quote)
     normalized_value = _normalize_text(value)
     normalized_quote = _normalize_text(quote)
     if field == "exact_location":
@@ -1018,6 +1124,7 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
             for facts in listing_facts:
                 if not isinstance(facts, PropertyListingFacts):
                     facts = PropertyListingFacts.parse_obj(facts)
+                source_index = facts.source_index
                 if (
                     isinstance(facts.source_index, int)
                     and not isinstance(facts.source_index, bool)
@@ -1032,14 +1139,51 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
                     )
                     if facts.page_type == "irrelevant":
                         candidate_rejections["irrelevant_page"] += 1
+                        _log_extracted_candidate(
+                            facts,
+                            source_result,
+                            event="decision",
+                            verification_status="rejected",
+                            rejection_reason="irrelevant_page",
+                        )
                         continue
-                    if (
-                        not candidate_text
-                        or len(candidate_text) > _MAX_CANDIDATE_TEXT_LENGTH
-                        or not _text_contains_quote(full_source_text, candidate_text)
-                    ):
-                        candidate_rejections["candidate_block_not_in_source"] += 1
+                    if not candidate_text:
+                        candidate_rejections["candidate_excerpt_missing"] += 1
+                        _log_extracted_candidate(
+                            facts,
+                            source_result,
+                            event="decision",
+                            verification_status="rejected",
+                            rejection_reason="candidate_excerpt_missing",
+                        )
                         continue
+                    if len(candidate_text) > _MAX_CANDIDATE_TEXT_LENGTH:
+                        candidate_rejections["candidate_excerpt_too_long"] += 1
+                        _log_extracted_candidate(
+                            facts,
+                            source_result,
+                            event="decision",
+                            verification_status="rejected",
+                            rejection_reason="candidate_excerpt_too_long",
+                        )
+                        continue
+                    if not _text_contains_quote(full_source_text, candidate_text):
+                        candidate_rejections["candidate_excerpt_not_in_source"] += 1
+                        _log_extracted_candidate(
+                            facts,
+                            source_result,
+                            event="decision",
+                            verification_status="rejected",
+                            rejection_reason="candidate_excerpt_not_in_source",
+                        )
+                        continue
+                    _log_extracted_candidate(
+                        facts,
+                        source_result,
+                        event="extracted",
+                        verification_status="pending",
+                        rejection_reason=None,
+                    )
                     listing_url = _verified_candidate_url(
                         source_result, facts.is_specific_listing, facts.listing_url
                     )
@@ -1058,6 +1202,18 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
                             if is_category
                             else "not_an_individual_listing"
                         ] += 1
+                        rejection_reason = (
+                            "individual_listing_url_not_found"
+                            if is_category
+                            else "not_an_individual_listing"
+                        )
+                        _log_extracted_candidate(
+                            facts,
+                            source_result,
+                            event="decision",
+                            verification_status="rejected",
+                            rejection_reason=rejection_reason,
+                        )
                         continue
                     candidate_result = {
                         **source_result,
@@ -1073,11 +1229,21 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
                     )
                     candidate_records.append(
                         {
+                            "source_index": source_index,
                             "result": candidate_result,
                             "details": fact_values,
                             "field_evidence": field_evidence,
                             "candidate_text": candidate_text,
                         }
+                    )
+                else:
+                    candidate_rejections["invalid_source_index"] += 1
+                    _log_extracted_candidate(
+                        facts,
+                        None,
+                        event="decision",
+                        verification_status="rejected",
+                        rejection_reason="invalid_source_index",
                     )
             if unresolved_candidates:
                 for candidate_index, candidate in enumerate(unresolved_candidates):
@@ -1098,6 +1264,13 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
                     resolved = resolved_urls.get(unresolved["candidate_id"])
                     if not resolved:
                         candidate_rejections["individual_listing_url_not_found"] += 1
+                        _log_extracted_candidate(
+                            unresolved["facts"],
+                            unresolved["source"],
+                            event="decision",
+                            verification_status="rejected",
+                            rejection_reason="individual_listing_url_not_found",
+                        )
                         continue
                     source_result = unresolved["source"]
                     candidate_result = {
@@ -1115,6 +1288,7 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
                     )
                     candidate_records.append(
                         {
+                            "source_index": facts.source_index,
                             "result": candidate_result,
                             "details": fact_values,
                             "field_evidence": field_evidence,
@@ -1133,7 +1307,7 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
         seen_candidate_urls = {
             candidate["result"]["url"] for candidate in candidate_records
         }
-        for result in results:
+        for source_index, result in enumerate(results):
             if (
                 not result.get("direct_extracted")
                 or _looks_like_category_page(result)
@@ -1143,6 +1317,7 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
             source_text = _listing_source_text(result)
             candidate_records.append(
                 {
+                    "source_index": source_index,
                     "result": result,
                     "details": {},
                     "field_evidence": {},
@@ -1199,6 +1374,20 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
             )
             if not candidate["field_evidence"] and match_status == "verified":
                 match_status, rejection_reason = "unverified", "source_evidence_unavailable"
+            _log_candidate_decision(
+                event="decision",
+                source_index=candidate.get("source_index", "unknown"),
+                source_url=result.get("url", ""),
+                title=result.get("title", ""),
+                fields={
+                    field: details[field]
+                    for field in PROPERTY_FACT_LENGTHS
+                    if field in details
+                },
+                evidence=candidate["field_evidence"],
+                verification_status=match_status,
+                rejection_reason=rejection_reason,
+            )
             if rejection_reason:
                 rejection_reasons[rejection_reason] += 1
                 if match_status == "rejected":

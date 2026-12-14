@@ -355,6 +355,164 @@ class SearchCriteriaAgentTests(unittest.TestCase):
         self.assertEqual(values, {})
         self.assertEqual(evidence, {})
 
+    def test_source_quote_matching_handles_html_entities_and_inline_markup(self):
+        source_text = (
+            "Find <strong>2 BHK</strong> house for sale&nbsp;in Nesapakkam, "
+            "Chennai – price ₹80&nbsp;Lakhs."
+        )
+        candidate_excerpt = (
+            "2 BHK house for sale in Nesapakkam, Chennai – price ₹80 Lakhs."
+        )
+
+        self.assertTrue(self.agent._text_contains_quote(source_text, candidate_excerpt))
+        self.assertFalse(
+            self.agent._text_contains_quote(source_text, candidate_excerpt + " fabricated claim")
+        )
+
+        facts = self.agent.PropertyListingFacts(
+            source_index=0,
+            is_specific_listing=True,
+            candidate_text=candidate_excerpt,
+            price="₹80 Lakhs",
+            field_evidence={"price": "₹80&nbsp;Lakhs"},
+        )
+        values, evidence = self.agent._ground_listing_facts(
+            facts, candidate_excerpt, "https://portal.example/nesapakkam-home"
+        )
+        self.assertEqual(values, {"price": "₹80 Lakhs"})
+        self.assertEqual(evidence["price"]["quote"], "₹80&nbsp;Lakhs")
+
+    def test_nesapakkam_2_to_3_bhk_search_keeps_unknowns_but_rejects_proven_violations(self):
+        from langchain_core.messages import AIMessage
+
+        request = "Find 2-3 BHK houses for sale in Nesapakkam, Chennai under 80 lakhs"
+        state = {
+            "messages": [
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "ToSearchAgent",
+                            "args": {"request": request},
+                            "id": "nesapakkam-range",
+                        }
+                    ],
+                )
+            ]
+        }
+        parser = Mock()
+        parser.invoke.return_value = self.agent.SearchCriteriaObject(
+            locality="Nesapakkam",
+            localities=["Nesapakkam"],
+            city="Chennai",
+            transaction_type="sale",
+            min_bedroom=2,
+            max_bedroom=3,
+            max_price=8_000_000,
+        )
+        candidate_texts = [
+            "2 BHK independent house for sale in Nesapakkam, Chennai. Price ₹70 Lakhs.",
+            "3 BHK independent house for sale in Nesapakkam, Chennai. Price not stated.",
+            "Independent house for sale in Nesapakkam, Chennai. Price ₹70 Lakhs.",
+            "3 BHK independent house for sale. Price ₹70 Lakhs.",
+            "4 BHK independent house for sale in Nesapakkam, Chennai. Price ₹70 Lakhs.",
+            "2 BHK independent house for sale in Nesapakkam, Chennai. Price ₹90 Lakhs.",
+            "2 BHK independent house for sale in Porur, Chennai. Price ₹70 Lakhs.",
+        ]
+        listings = []
+        facts = []
+        for index, candidate_text in enumerate(candidate_texts):
+            url = f"https://portal.example/property/nesapakkam-{index}"
+            listings.append(
+                {
+                    "title": f"Independent house option {index}",
+                    "url": url,
+                    "content": candidate_text,
+                    "raw_content": candidate_text,
+                    "direct_extracted": True,
+                    "retrieved_at": "2026-12-14T00:00:00+00:00",
+                }
+            )
+            bhk = "4 BHK" if index == 4 else "2 BHK" if index in {0, 5, 6} else "3 BHK" if index in {1, 3} else ""
+            location = "Porur, Chennai" if index == 6 else "Nesapakkam, Chennai" if index != 3 else ""
+            price = "₹90 Lakhs" if index == 5 else "₹70 Lakhs" if index in {0, 2, 3, 4, 6} else ""
+            field_values = {
+                "bhk": bhk,
+                "exact_location": location,
+                "transaction_type": "sale",
+                "price": price,
+            }
+            field_quotes = {
+                "bhk": bhk,
+                "exact_location": location,
+                "transaction_type": "for sale",
+                "price": price,
+            }
+            facts.append(
+                self.agent.PropertyListingFacts(
+                    source_index=index,
+                    is_specific_listing=True,
+                    page_type="individual_listing",
+                    candidate_title=f"Independent house option {index}",
+                    candidate_text=candidate_text,
+                    **field_values,
+                    field_evidence={
+                        field: quote for field, quote in field_quotes.items() if quote
+                    },
+                )
+            )
+        fact_parser = Mock()
+        fact_parser.invoke.return_value = self.agent.PropertyListingFactsResponse(
+            listings=facts
+        )
+
+        with patch.object(self.agent, "structured_llm", parser), patch.object(
+            self.agent, "search_properties", return_value=listings
+        ) as property_search, patch.object(
+            self.agent, "listing_details_llm", fact_parser
+        ), self.assertLogs("src.graph_nodes.search_criteria_agent", level="INFO") as captured_logs:
+            result = self.agent.search_criteria_agent(state)
+
+        properties = result["property_results"]
+        used_criteria = property_search.call_args.args[1]
+        self.assertEqual(used_criteria["locality"], "Nesapakkam")
+        self.assertEqual(used_criteria["transaction_type"], "sale")
+        self.assertEqual(used_criteria["min_bedroom"], 2)
+        self.assertEqual(used_criteria["max_bedroom"], 3)
+        self.assertEqual(used_criteria["max_price"], 8_000_000)
+        self.assertEqual(
+            [property["url"] for property in properties],
+            [listings[index]["url"] for index in (0, 1, 2, 3)],
+        )
+        self.assertEqual(properties[0]["verification_status"], "verified")
+        self.assertNotIn("price", properties[1]["details"])
+        self.assertNotIn("bhk", properties[2]["details"])
+        self.assertNotIn("exact_location", properties[3]["details"])
+        self.assertTrue(
+            all(property["verification_status"] == "unverified" for property in properties[1:])
+        )
+        self.assertTrue(
+            any(
+                "event=extracted" in line
+                and '"bhk": "2 BHK"' in line
+                and "source_evidence=" in line
+                and "2 BHK" in line
+                for line in captured_logs.output
+            )
+        )
+        self.assertTrue(
+            any("verification_status=unverified" in line for line in captured_logs.output)
+        )
+        self.assertTrue(
+            any("rejection_reason=above_maximum_price" in line for line in captured_logs.output)
+        )
+        self.assertTrue(
+            any("rejection_reason=bedroom_range_exceeded" in line for line in captured_logs.output)
+        )
+        self.assertTrue(
+            any("rejection_reason=locality_mismatch" in line for line in captured_logs.output)
+        )
+
     def test_bedroom_bounds_are_preserved_as_exact_minimum_or_range(self):
         examples = (
             ("Find exactly 2 BHK in Chennai", 2, 2),
