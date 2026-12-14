@@ -382,6 +382,131 @@ class SearchCriteriaAgentTests(unittest.TestCase):
         self.assertEqual(values, {"price": "₹80 Lakhs"})
         self.assertEqual(evidence["price"]["quote"], "₹80&nbsp;Lakhs")
 
+    def test_compacted_excerpt_is_recovered_only_when_tokens_remain_source_ordered(self):
+        source_text = (
+            "2 BHK independent house for sale. Available immediately. "
+            "The property is in Nesapakkam and costs ₹75 Lakhs."
+        )
+        compacted_excerpt = (
+            "2 BHK independent house for sale.\n"
+            "The property is in Nesapakkam and costs ₹75 Lakhs."
+        )
+
+        self.assertFalse(self.agent._text_contains_quote(source_text, compacted_excerpt))
+        self.assertTrue(
+            self.agent._is_ordered_source_excerpt(source_text, compacted_excerpt)
+        )
+        self.assertFalse(
+            self.agent._is_ordered_source_excerpt(
+                source_text, "2 BHK fabricated independent house for sale"
+            )
+        )
+        self.assertFalse(
+            self.agent._is_ordered_source_excerpt(
+                source_text, "₹75 Lakhs Nesapakkam"
+            )
+        )
+
+    def test_candidate_fact_evidence_must_also_exist_in_original_source(self):
+        facts = self.agent.PropertyListingFacts(
+            source_index=0,
+            is_specific_listing=True,
+            candidate_text="2 BHK house for sale in Nesapakkam at ₹75 Lakhs.",
+            bhk="2 BHK",
+            price="₹75 Lakhs",
+            field_evidence={"bhk": "2 BHK", "price": "₹75 Lakhs"},
+        )
+
+        values, evidence = self.agent._ground_listing_facts(
+            facts,
+            facts.candidate_text,
+            "https://portal.example/nesapakkam-home",
+            "2 BHK house for sale in Nesapakkam at ₹70 Lakhs.",
+        )
+
+        self.assertEqual(values, {"bhk": "2 BHK"})
+        self.assertEqual(set(evidence), {"bhk"})
+
+    def test_pipeline_keeps_source_grounded_candidate_with_compacted_excerpt(self):
+        from langchain_core.messages import AIMessage
+
+        state = {
+            "messages": [
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "ToSearchAgent",
+                            "args": {
+                                "request": "Find 2 BHK house for sale in Nesapakkam under 80 lakhs"
+                            },
+                            "id": "compacted-candidate",
+                        }
+                    ],
+                )
+            ]
+        }
+        source = {
+            "title": "2 BHK house for sale in Nesapakkam",
+            "url": "https://portal.example/property/nesapakkam-home",
+            "content": (
+                "2 BHK independent house for sale in Nesapakkam, Chennai. "
+                "Available immediately. The price is ₹70 Lakhs."
+            ),
+            "raw_content": (
+                "2 BHK independent house for sale in Nesapakkam, Chennai. "
+                "Available immediately. The price is ₹70 Lakhs."
+            ),
+            "direct_extracted": True,
+            "retrieved_at": "2026-12-14T00:00:00+00:00",
+        }
+        criteria_parser = Mock()
+        criteria_parser.invoke.return_value = self.agent.SearchCriteriaObject(
+            locality="Nesapakkam",
+            localities=["Nesapakkam"],
+            city="Chennai",
+            transaction_type="sale",
+            min_bedroom=2,
+            max_bedroom=2,
+            max_price=8_000_000,
+        )
+        fact_parser = Mock()
+        fact_parser.invoke.return_value = self.agent.PropertyListingFactsResponse(
+            listings=[
+                self.agent.PropertyListingFacts(
+                    source_index=0,
+                    is_specific_listing=True,
+                    page_type="individual_listing",
+                    candidate_title=source["title"],
+                    candidate_text=(
+                        "2 BHK independent house for sale in Nesapakkam, Chennai.\n"
+                        "The price is ₹70 Lakhs."
+                    ),
+                    bhk="2 BHK",
+                    exact_location="Nesapakkam, Chennai",
+                    transaction_type="for sale",
+                    price="₹70 Lakhs",
+                    field_evidence={
+                        "bhk": "2 BHK",
+                        "exact_location": "Nesapakkam, Chennai",
+                        "transaction_type": "for sale",
+                        "price": "₹70 Lakhs",
+                    },
+                )
+            ]
+        )
+
+        with patch.object(self.agent, "structured_llm", criteria_parser), patch.object(
+            self.agent, "search_properties", return_value=[source]
+        ), patch.object(self.agent, "listing_details_llm", fact_parser):
+            result = self.agent.search_criteria_agent(state)
+
+        self.assertEqual(len(result["property_results"]), 1)
+        self.assertEqual(
+            result["property_results"][0]["verification_status"], "verified"
+        )
+        self.assertEqual(result["property_results"][0]["details"]["price"], "₹70 Lakhs")
+
     def test_nesapakkam_2_to_3_bhk_search_keeps_unknowns_but_rejects_proven_violations(self):
         from langchain_core.messages import AIMessage
 

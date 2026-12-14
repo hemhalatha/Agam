@@ -254,6 +254,26 @@ def _text_contains_quote(source_text: str, quote: str) -> bool:
     return bool(quote.strip()) and _normalize_text(quote) in _normalize_text(source_text)
 
 
+def _is_ordered_source_excerpt(source_text: str, excerpt: str) -> bool:
+    """Match exact excerpt sentences in source order across compaction gaps."""
+    source = _normalize_text(source_text)
+    segments = [
+        _normalize_text(segment)
+        for segment in re.split(r"(?<=[.!?;])\s+|[\r\n]+", excerpt)
+    ]
+    segments = [segment for segment in segments if segment]
+    if not segments:
+        return False
+
+    source_index = 0
+    for segment in segments:
+        match_index = source.find(segment, source_index)
+        if match_index < 0:
+            return False
+        source_index = match_index + len(segment)
+    return True
+
+
 _EMAIL_IN_LOG = re.compile(r"\b[^\s@]+@[^\s@]+\.[^\s@]+\b")
 _PHONE_IN_LOG = re.compile(r"(?<!\w)\+?\d[\d\s().-]{7,}\d(?!\w)")
 _PORTAL_ID_IN_LOG = re.compile(
@@ -393,7 +413,10 @@ def _source_contains_url(source_text: str, candidate_url: str) -> bool:
 
 
 def _ground_listing_facts(
-    facts: PropertyListingFacts, candidate_text: str, source_url: str
+    facts: PropertyListingFacts,
+    candidate_text: str,
+    source_url: str,
+    source_text: str | None = None,
 ) -> tuple[Dict[str, str], Dict[str, Dict[str, str]]]:
     raw_values = facts.dict(
         include=set(PROPERTY_FACT_LENGTHS),
@@ -409,6 +432,7 @@ def _ground_listing_facts(
             not isinstance(value, str)
             or not value.strip()
             or not _text_contains_quote(candidate_text, quote)
+            or (source_text is not None and not _text_contains_quote(source_text, quote))
             or not _evidence_supports_value(field, value, quote)
         ):
             continue
@@ -1167,7 +1191,18 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
                             rejection_reason="candidate_excerpt_too_long",
                         )
                         continue
-                    if not _text_contains_quote(full_source_text, candidate_text):
+                    excerpt_matches_source = _text_contains_quote(
+                        full_source_text, candidate_text
+                    )
+                    compacted_individual_excerpt = (
+                        not excerpt_matches_source
+                        and not is_category
+                        and facts.is_specific_listing
+                        and _is_ordered_source_excerpt(
+                            full_source_text, candidate_text
+                        )
+                    )
+                    if not excerpt_matches_source and not compacted_individual_excerpt:
                         candidate_rejections["candidate_excerpt_not_in_source"] += 1
                         _log_extracted_candidate(
                             facts,
@@ -1225,7 +1260,10 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
                         "direct_extracted": True,
                     }
                     fact_values, field_evidence = _ground_listing_facts(
-                        facts, candidate_text, source_result["url"]
+                        facts,
+                        candidate_text,
+                        source_result["url"],
+                        full_source_text,
                     )
                     candidate_records.append(
                         {
@@ -1285,6 +1323,7 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
                         facts,
                         unresolved["candidate_text"],
                         source_result["url"],
+                        _listing_source_text(source_result),
                     )
                     candidate_records.append(
                         {
