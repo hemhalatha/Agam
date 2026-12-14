@@ -194,6 +194,48 @@ class PropertySearchTests(unittest.TestCase):
             )
         )
 
+    def test_housing_budget_filter_page_maps_to_individual_listings(self):
+        source_url = (
+            "https://housing.com/in/buy/chennai/"
+            "house-in-chennai-under-50-lakhs-M2P4bimjmco2m9afw0mU2z60w"
+        )
+        property_urls = [
+            "https://housing.com/in/buy/resale/chennai/house-abc-123",
+            "https://housing.com/in/buy/resale/chennai/house-def-456",
+        ]
+        client = Mock()
+        client.map.return_value = {"results": property_urls}
+        client.extract.return_value = {
+            "results": [
+                {
+                    "url": url,
+                    "raw_content": (
+                        "2 BHK house for sale at ₹45 Lakhs in Nesapakkam. "
+                        f"{index} Main Street."
+                    ),
+                }
+                for index, url in enumerate(property_urls)
+            ]
+        }
+
+        self.assertTrue(
+            _is_category_search_result(
+                "House for Sale in Nesapakkam, Chennai under 50 Lakhs", source_url
+            )
+        )
+        pages = discover_individual_property_pages(
+            client,
+            [
+                {
+                    "title": "House for Sale in Nesapakkam, Chennai under 50 Lakhs",
+                    "url": source_url,
+                }
+            ],
+        )
+
+        self.assertEqual([page["url"] for page in pages], property_urls)
+        self.assertTrue(all(page["url"] != source_url for page in pages))
+
     def test_category_page_maps_and_extracts_individual_property_pages(self):
         source_url = "https://www.magicbricks.com/independent-house-for-sale-in-nesapakkam-chennai-pppfs"
         property_urls = [

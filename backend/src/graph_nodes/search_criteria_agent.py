@@ -64,6 +64,7 @@ class PropertyListingFacts(BaseModel):
     field_evidence: Dict[str, str] = Field(default_factory=dict)
     exact_location: str = ""
     bhk: str = ""
+    property_type: str = ""
     floor: str = ""
     building_age: str = ""
     transaction_type: str = ""
@@ -157,6 +158,7 @@ verbatim in the source; do not invent or guess URLs. For an individual page, lis
 may be its source_url. Do not use a category URL as an individual property URL.
 Inspect the candidate block for each field:
 exact address/locality; BHK/bedroom count;
+property type (independent house, apartment/flat, villa, etc.);
 floor; building age; rent or sale price and period; publicly shown phone/email/contact;
 area and its stated type/unit; parking; balcony; terrace; facing/direction; bathroom
 count; and furnished status. Copy each fact only when the source explicitly states
@@ -171,13 +173,14 @@ Return only JSON in this shape:
 {"listings":[{"source_index":0,"is_specific_listing":false,"page_type":"category_page","candidate_title":"",
 "candidate_text":"","listing_url":"","field_evidence":{"bhk":"2 BHK"},
 "exact_location":"","bhk":"","floor":"","building_age":"",
-"transaction_type":"","price":"","contact_details":"","area":"",
+"property_type":"","transaction_type":"","price":"","contact_details":"","area":"",
 "parking":"","balcony":"","terrace":"","facing":"","bathrooms":"",
 "furnishing":""}]}
 """
 PROPERTY_FACT_LENGTHS = {
     "exact_location": 500,
     "bhk": 200,
+    "property_type": 120,
     "floor": 200,
     "building_age": 200,
     "transaction_type": 80,
@@ -601,7 +604,7 @@ def _listing_match_status(
     result: Dict[str, Any], details: Dict[str, Any], criteria: Dict[str, Any]
 ) -> tuple[str, str | None, float | None]:
     title = result.get("title", "")
-    if _CATEGORY_PAGE_TITLE.search(title):
+    if _CATEGORY_PAGE_TITLE.search(title) or _looks_like_category_page(result):
         return "rejected", "category_page", None
 
     exact_location = details.get("exact_location", "").strip()
@@ -771,6 +774,12 @@ def _looks_like_category_page(result: Dict[str, Any]) -> bool:
             r"flats-for-sale|houses-for-sale|properties-for-sale|"
             r"independent-house-for-sale-in|independent-house-for-rent-in|"
             r"house-for-sale-in|house-for-rent-in)(?:/|$)",
+            path,
+        )
+        or re.search(
+            r"/in/(?:buy|rent)/[^/]+/"
+            r"(?:houses?|homes?|flats?|apartments?|properties?)-in-[^/]+-"
+            r"(?:under|below|above|between)-",
             path,
         )
         or re.search(r"-(?:pppfs|ppprfs)(?:-|$)", path)
@@ -1158,8 +1167,9 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
                     source_result = {**source_result, "page_type": facts.page_type}
                     full_source_text = _listing_source_text(source_result)
                     candidate_text = facts.candidate_text.strip()
-                    is_category = facts.page_type == "category_page" or bool(
-                        _CATEGORY_PAGE_TITLE.search(source_result["title"])
+                    is_category = (
+                        facts.page_type == "category_page"
+                        or _looks_like_category_page(source_result)
                     )
                     if facts.page_type == "irrelevant":
                         candidate_rejections["irrelevant_page"] += 1

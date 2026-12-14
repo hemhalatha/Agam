@@ -492,8 +492,17 @@ def resolve_individual_listing_urls(
 
 def _is_category_search_result(title: str, url: str) -> bool:
     combined = f"{title} {url}".casefold()
-    return bool(
+    housing_budget_route = bool(
         re.search(
+            r"/in/(?:buy|rent)/[^/?#]+/"
+            r"(?:houses?|homes?|flats?|apartments?|properties?)-in-[^/?#]+-"
+            r"(?:under|below|above|between)-",
+            url.casefold(),
+        )
+    )
+    return bool(
+        housing_budget_route
+        or re.search(
             r"\b(?:houses|homes|flats|apartments|properties|listings)\s+"
             r"(?:for sale|for rent|to rent|under|below|in)\b|"
             r"\b\d+\s+(?:independent\s+)?(?:houses?|homes?|flats?|apartments?)\s+"

@@ -207,6 +207,23 @@ class SearchCriteriaAgentTests(unittest.TestCase):
             self.agent._verified_candidate_url(category, True, category["url"])
         )
 
+    def test_housing_under_50_lakhs_filter_url_is_not_an_individual_listing(self):
+        category = {
+            "title": "House for Sale in Nesapakkam, Chennai under 50 Lakhs",
+            "url": (
+                "https://housing.com/in/buy/chennai/"
+                "house-in-chennai-under-50-lakhs-M2P4bimjmco2m9afw0mU2z60w"
+            ),
+            "content": "Homes for sale in Chennai under ₹50 lakhs.",
+        }
+
+        self.assertTrue(self.agent._looks_like_category_page(category))
+        status, reason, _ = self.agent._listing_match_status(category, {}, {})
+        self.assertEqual((status, reason), ("rejected", "category_page"))
+        self.assertIsNone(
+            self.agent._verified_candidate_url(category, True, category["url"])
+        )
+
     def test_nearby_distance_uses_radius_and_unavailable_geocoding_is_unverified(self):
         result = {
             "title": "2 BHK house in KK Nagar, Chennai",
@@ -354,6 +371,25 @@ class SearchCriteriaAgentTests(unittest.TestCase):
 
         self.assertEqual(values, {})
         self.assertEqual(evidence, {})
+
+    def test_property_type_is_extracted_with_source_evidence(self):
+        facts = self.agent.PropertyListingFacts(
+            source_index=0,
+            is_specific_listing=True,
+            candidate_text="2 BHK independent house for sale in Nesapakkam.",
+            property_type="Independent house",
+            field_evidence={"property_type": "independent house"},
+        )
+
+        values, evidence = self.agent._ground_listing_facts(
+            facts,
+            facts.candidate_text,
+            "https://portal.example/nesapakkam-home",
+            facts.candidate_text,
+        )
+
+        self.assertEqual(values, {"property_type": "Independent house"})
+        self.assertEqual(evidence["property_type"]["quote"], "independent house")
 
     def test_source_quote_matching_handles_html_entities_and_inline_markup(self):
         source_text = (
