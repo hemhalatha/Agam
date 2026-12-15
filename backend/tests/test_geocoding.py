@@ -52,6 +52,19 @@ class GeocodingTests(unittest.TestCase):
         self.assertEqual(first, second)
         get.assert_called_once()
 
+    def test_timeout_is_handled_and_temporarily_negative_cached(self):
+        with patch.dict(os.environ, {"GEOCODING_ENABLED": "true"}), patch.object(
+            geocoding, "_nominatim_request_slot", return_value=nullcontext()
+        ), patch.object(
+            geocoding.requests, "get", side_effect=geocoding.requests.Timeout
+        ) as get:
+            first = geocoding.geocode_locality("Timeout Locality", "Chennai")
+            second = geocoding.geocode_locality("Timeout Locality", "Chennai")
+
+        self.assertIsNone(first)
+        self.assertIsNone(second)
+        get.assert_called_once()
+
     def test_disabled_or_unavailable_shared_limiter_never_calls_provider(self):
         with patch.dict(os.environ, {"GEOCODING_ENABLED": "false"}), patch.object(
             geocoding.requests, "get"

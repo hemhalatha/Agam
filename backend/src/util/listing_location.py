@@ -347,11 +347,20 @@ def extract_listing_location(
     conflicts: list[dict[str, str]] = []
     for component in ("locality", "city", "state", "pincode"):
         component_claims = [claim for claim in claims if claim["component"] == component]
+        # Broad prose often mentions nearby or comparable localities. When a
+        # listing address, structured metadata, or URL supports this component,
+        # lower-priority prose must not turn that stronger claim into a conflict.
+        stronger_claims = [
+            claim
+            for claim in component_claims
+            if claim["source_type"] != "page_text"
+        ]
+        claims_to_compare = stronger_claims or component_claims
         values: dict[str, str] = {}
-        for claim in component_claims:
+        for claim in claims_to_compare:
             values.setdefault(_norm(claim["value"]), claim["value"])
         if len(values) > 1:
-            conflicts.extend(component_claims)
+            conflicts.extend(claims_to_compare)
     has_address_evidence = any(
         claim["source_type"] in {"listing_page", "structured_metadata"}
         and claim["component"] in {"locality", "city"}

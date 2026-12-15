@@ -148,16 +148,16 @@ class SearchCriteriaAgentTests(unittest.TestCase):
             },
             {**criteria, "max_bedroom": 2},
         )
-        self.assertEqual(status, "rejected")
-        self.assertEqual(reason, "bedroom_range_exceeded")
+        self.assertEqual(status, "unverified")
+        self.assertEqual(reason, "bedroom_range_overlaps_constraint")
 
-    def test_summary_contradictions_cannot_be_hidden_by_missing_extracted_fields(self):
+    def test_ambiguous_source_configs_are_unverified_and_explicit_price_violation_rejected(self):
         result = {
             "title": "House for Sale in Nesapakkam, Chennai",
             "url": "https://listings.example/search-result",
             "content": (
                 "3 BHK independent house for sale in Nesapakkam, Chennai, "
-                "₹1.91 Cr. Also see a 2 BHK house."
+                "₹70 Lakhs. Also see a 2 BHK house."
             ),
         }
         criteria = {
@@ -170,15 +170,168 @@ class SearchCriteriaAgentTests(unittest.TestCase):
             "max_price": 8_000_000,
         }
 
-        status, reason, _ = self.agent._listing_match_status(result, {}, criteria)
+        status, reason, _ = self.agent._listing_match_status(
+            result,
+            {"exact_location": "Nesapakkam, Chennai", "transaction_type": "sale"},
+            criteria,
+        )
 
-        self.assertEqual(status, "rejected")
-        self.assertEqual(reason, "bedroom_range_exceeded")
+        self.assertEqual(status, "unverified")
+        self.assertEqual(reason, "bedroom_range_overlaps_constraint")
 
         result["content"] = "2 BHK house in Nesapakkam for sale, priced at ₹1.91 Cr."
         status, reason, _ = self.agent._listing_match_status(result, {}, criteria)
         self.assertEqual(status, "rejected")
         self.assertEqual(reason, "above_maximum_price")
+
+    def test_indian_price_formats_ignore_per_square_foot_emi_and_deposit_amounts(self):
+        cases = {
+            "₹65 Lac": [6_500_000],
+            "85 Lakhs": [8_500_000],
+            "₹1.2 Cr": [12_000_000],
+            "₹65-85 Lakhs": [6_500_000, 8_500_000],
+            "Price ₹65 Lakhs; ₹8,000/sq.ft.; EMI ₹52,000/month; deposit ₹1 Lac": [
+                6_500_000
+            ],
+            "₹65 Lakhs; ₹52,000/month EMI; ₹1 Lac security deposit": [6_500_000],
+            "Security deposit of ₹1 Lac; EMI of ₹52,000/month; price ₹65 Lakhs": [
+                6_500_000
+            ],
+        }
+        for source, expected in cases.items():
+            with self.subTest(source=source):
+                self.assertEqual(self.agent._price_amounts_in_rupees(source), expected)
+
+    def test_price_range_crossing_budget_is_unverified_not_rejected(self):
+        result = {
+            "title": "2 BHK house in Nesapakkam",
+            "url": "https://listings.example/home-range",
+            "content": "2 BHK house for sale, asking ₹65-85 Lakhs.",
+        }
+        criteria = {
+            "locality": "Nesapakkam",
+            "transaction_type": "sale",
+            "min_bedroom": 2,
+            "max_bedroom": 2,
+            "max_price": 8_000_000,
+        }
+
+        status, reason, _ = self.agent._listing_match_status(
+            result,
+            {"exact_location": "Nesapakkam", "transaction_type": "sale"},
+            criteria,
+        )
+
+        self.assertEqual((status, reason), ("unverified", "price_range_overlaps_constraint"))
+
+    def test_only_price_per_area_and_emi_are_not_confirmed_total_prices(self):
+        result = {
+            "title": "2 BHK house in Chennai",
+            "url": "https://listings.example/price-per-area",
+            "content": "2 BHK house for sale in Chennai. ₹8,000/sq.ft.; EMI ₹52,000/month.",
+        }
+        criteria = {
+            "city": "Chennai",
+            "transaction_type": "sale",
+            "min_bedroom": 2,
+            "max_price": 8_000_000,
+        }
+
+        status, reason, _ = self.agent._listing_match_status(
+            result,
+            {"exact_location": "Chennai", "bhk": "2 BHK", "transaction_type": "sale"},
+            criteria,
+        )
+
+        self.assertEqual((status, reason), ("unverified", "price_not_stated_or_unparseable"))
+
+    def test_grounded_bhk_and_price_take_priority_over_other_source_mentions(self):
+        result = {
+            "title": "2 BHK house in Nesapakkam",
+            "url": "https://listings.example/home-grounded",
+            "content": (
+                "The linked home has 2 BHK for sale at ₹70 Lakhs. "
+                "Nearby options include 3 BHK homes at ₹95 Lakhs."
+            ),
+        }
+        details = {
+            "exact_location": "Nesapakkam",
+            "bhk": "2 BHK",
+            "transaction_type": "sale",
+            "price": "₹70 Lakhs",
+        }
+        criteria = {
+            "localities": ["Nesapakkam"],
+            "location_relation": "exact",
+            "transaction_type": "sale",
+            "min_bedroom": 2,
+            "max_bedroom": 2,
+            "max_price": 8_000_000,
+        }
+
+        status, reason, _ = self.agent._listing_match_status(result, details, criteria)
+
+        self.assertEqual((status, reason), ("verified", None))
+
+    def test_confirmed_bedroom_violation_skips_expensive_geocoding(self):
+        result = {
+            "title": "4 BHK house in KK Nagar",
+            "url": "https://listings.example/4bhk-home",
+            "content": "4 BHK house for sale in KK Nagar.",
+        }
+        details = {"bhk": "4 BHK", "transaction_type": "sale"}
+        criteria = {
+            "locality": "Nesapakkam",
+            "location_relation": "near",
+            "min_bedroom": 2,
+            "max_bedroom": 3,
+            "transaction_type": "sale",
+        }
+
+        with patch.object(self.agent, "geocode_locality") as geocode:
+            status, reason, _ = self.agent._listing_match_status(result, details, criteria)
+
+        self.assertEqual((status, reason), ("rejected", "bedroom_range_exceeded"))
+        geocode.assert_not_called()
+
+    def test_duplicate_listing_urls_keep_the_record_with_more_grounded_facts(self):
+        sparse = {
+            "result": {"url": "https://portal.example/home/?utm_source=search"},
+            "details": {"bhk": "2 BHK"},
+            "field_evidence": {"bhk": {"quote": "2 BHK"}},
+        }
+        complete = {
+            "result": {"url": "https://portal.example/home/", "raw_content": "source"},
+            "details": {"bhk": "2 BHK", "price": "₹65 Lac", "exact_location": "Porur"},
+            "field_evidence": {
+                "bhk": {"quote": "2 BHK"},
+                "price": {"quote": "₹65 Lac"},
+                "exact_location": {"quote": "Porur"},
+            },
+        }
+
+        unique = self.agent._dedupe_candidate_records([sparse, complete])
+
+        self.assertEqual(unique, [complete])
+
+    def test_partial_candidate_rank_prefers_more_field_evidence(self):
+        weak = {
+            "details": {"field_evidence": {"bhk": {}}, "bhk": "2 BHK"},
+        }
+        strong = {
+            "details": {
+                "field_evidence": {"bhk": {}, "price": {}, "exact_location": {}},
+                "bhk": "2 BHK",
+                "price": "₹65 Lac",
+                "exact_location": "Porur",
+                "transaction_type": "sale",
+            },
+        }
+
+        self.assertGreater(
+            self.agent._property_result_rank(strong),
+            self.agent._property_result_rank(weak),
+        )
 
     def test_category_page_url_cannot_be_used_as_an_individual_listing_url(self):
         category = {

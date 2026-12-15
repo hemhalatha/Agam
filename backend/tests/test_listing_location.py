@@ -67,6 +67,30 @@ class ListingLocationTests(unittest.TestCase):
         self.assertEqual(location["status"], "conflicting")
         self.assertEqual(location["locality"], "Chitlapakkam")
 
+    def test_listing_address_is_not_conflicted_by_generic_locality_copy(self):
+        result = {
+            "url": "https://www.nobroker.in/property/buy/home-in-porur-chennai/id/detail",
+            "title": "2 BHK house at Porur, Chennai",
+            "content": (
+                "Located at Porur, Chennai. The project is situated in "
+                "Nesapakkam, a popular residential area."
+            ),
+            "raw_content": (
+                "Located at Porur, Chennai. The project is situated in "
+                "Nesapakkam, a popular residential area."
+            ),
+            "direct_extracted": True,
+        }
+        details = {"exact_location": "Porur, Chennai"}
+        evidence = {"exact_location": {"quote": "2 BHK house at Porur, Chennai"}}
+
+        location = extract_listing_location(
+            result, details, {"city": "Chennai"}, evidence
+        )
+
+        self.assertEqual(location["status"], "verified_address")
+        self.assertEqual(location["locality"], "Porur")
+
     def test_location_text_near_landmark_does_not_become_property_locality(self):
         result = {
             "url": "https://www.nobroker.in/property/buy/listing/123/detail",

@@ -29,6 +29,7 @@ DEFAULT_ATTRIBUTION = "© OpenStreetMap contributors"
 DEFAULT_NEAR_RADIUS_KM = 5.0
 _CACHE_TTL_SECONDS = 30 * 24 * 60 * 60
 _NEGATIVE_CACHE_TTL_SECONDS = 30 * 60
+_TRANSIENT_ERROR_CACHE_TTL_SECONDS = 30
 _CACHE_MAX_ENTRIES = 2048
 _ADVISORY_LOCK_KEY = 0x4147414D4E4F4D49
 _cache: dict[str, tuple[float, GeoPoint | None]] = {}
@@ -115,6 +116,15 @@ def _remember(key: str, point: GeoPoint | None) -> None:
         _cache[key] = (time.monotonic() + ttl, point)
 
 
+def _remember_transient_error(key: str) -> None:
+    """Briefly cache failures to avoid repeating a timed-out lookup per candidate."""
+    with _cache_lock:
+        _cache[key] = (
+            time.monotonic() + _TRANSIENT_ERROR_CACHE_TTL_SECONDS,
+            None,
+        )
+
+
 @contextmanager
 def _nominatim_request_slot() -> Iterator[None]:
     """Serialize requests across workers sharing the configured PostgreSQL DB."""
@@ -188,6 +198,7 @@ def geocode_locality(
             results = response.json()
         point = _parse_point(results)
     except Exception as error:
+        _remember_transient_error(key)
         logger.info("Locality geocoding unavailable (error=%s).", type(error).__name__)
         return None
 

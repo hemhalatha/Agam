@@ -7,7 +7,7 @@ from collections import Counter
 from html import unescape
 from pathlib import Path
 from typing import Any, Dict, List, Literal
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from dotenv import load_dotenv
 from langchain_core.messages import AIMessage, ToolMessage
@@ -225,6 +225,25 @@ _PRICE_WITH_UNIT = re.compile(
 _CURRENCY_AMOUNT = re.compile(
     r"(?:₹|rs\.?|inr)\s*(\d[\d,]*(?:\.\d+)?)", re.IGNORECASE
 )
+_EXCLUDED_PRICE_PREFIX = re.compile(
+    r"(?:\b(?:security\s+)?deposit|\bbooking\s+amount|"
+    r"\b(?:monthly\s+)?emi|\binstallments?)"
+    r"(?:\s+(?:of|for))?\s*[:\-]?\s*$",
+    re.IGNORECASE,
+)
+_PRICE_PER_AREA_SUFFIX = re.compile(
+    r"^\s*(?:/|per\s+)?\s*(?:sq\.?\s*(?:ft|feet|foot|m|met(?:er|re)s?)|"
+    r"square\s+(?:feet|foot|met(?:er|re)s?))\b",
+    re.IGNORECASE,
+)
+_EXCLUDED_PRICE_SUFFIX = re.compile(
+    r"^\s*[:\-]?\s*(?:security\s+)?deposit\b|"
+    r"^\s*[:\-]?\s*booking\s+amount\b|"
+    r"^\s*[:\-]?\s*(?:(?:/|per\s+)\s*month\s*)?"
+    r"(?:monthly\s+)?emi\b|"
+    r"^\s*[:\-]?\s*installments?\b",
+    re.IGNORECASE,
+)
 _CATEGORY_PAGE_TITLE = re.compile(
     r"\b(?:houses|homes|flats|apartments|properties|listings)\s+"
     r"(?:for sale|for rent|to rent|for purchase|under|below|in)\b|"
@@ -418,6 +437,66 @@ def _verified_candidate_url(
     return candidate_url
 
 
+def _canonical_listing_url(value: str) -> str:
+    try:
+        parsed = urlsplit(value)
+    except (TypeError, ValueError):
+        return value
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        return value
+    query = [
+        (key, item)
+        for key, item in parse_qsl(parsed.query, keep_blank_values=True)
+        if not key.casefold().startswith("utm_")
+        and key.casefold() not in {"gclid", "fbclid"}
+    ]
+    path = parsed.path.rstrip("/") or "/"
+    return urlunsplit(
+        (parsed.scheme.casefold(), parsed.netloc.casefold(), path, urlencode(query), "")
+    )
+
+
+def _candidate_record_quality(candidate: Dict[str, Any]) -> tuple[int, int, int]:
+    details = candidate.get("details") or {}
+    evidence = candidate.get("field_evidence") or {}
+    available_fields = sum(
+        bool(details.get(field))
+        for field in ("exact_location", "bhk", "transaction_type", "price", "property_type", "area")
+    )
+    has_full_source = bool(candidate.get("result", {}).get("raw_content"))
+    return len(evidence), available_fields, int(has_full_source)
+
+
+def _dedupe_candidate_records(candidates: list[Dict[str, Any]]) -> list[Dict[str, Any]]:
+    """Keep one record per canonical URL, retaining the record with best evidence."""
+    unique: list[Dict[str, Any]] = []
+    positions: dict[str, int] = {}
+    for candidate in candidates:
+        url = str(candidate.get("result", {}).get("url") or "")
+        canonical_url = _canonical_listing_url(url) if url else ""
+        if not canonical_url or canonical_url not in positions:
+            if canonical_url:
+                positions[canonical_url] = len(unique)
+            unique.append(candidate)
+            continue
+        position = positions[canonical_url]
+        if _candidate_record_quality(candidate) > _candidate_record_quality(unique[position]):
+            unique[position] = candidate
+    return unique
+
+
+def _property_result_rank(item: Dict[str, Any]) -> tuple[int, int, int]:
+    details = item.get("details") or {}
+    evidence = details.get("field_evidence") or {}
+    primary_facts = ("exact_location", "bhk", "transaction_type", "price")
+    available_facts = sum(bool(details.get(field)) for field in primary_facts)
+    return (
+        len(evidence),
+        available_facts,
+        int(details.get("source_coverage") == "full"),
+    )
+
+
 def _source_contains_url(source_text: str, candidate_url: str) -> bool:
     candidate = unescape(candidate_url).rstrip(".,;:)")
     source = unescape(source_text)
@@ -570,21 +649,51 @@ def _price_amounts_in_rupees(value: str) -> list[float]:
         "thousand": 1_000,
         "thousands": 1_000,
     }
-    amounts: list[float] = []
+    amounts_with_positions: list[tuple[int, float]] = []
+    covered_spans: list[tuple[int, int]] = []
     for match in _PRICE_WITH_UNIT.finditer(value):
+        start, end = match.span()
+        covered_spans.append((start, end))
+        prefix = value[max(0, start - 48) : start]
+        suffix = value[end : end + 48]
+        if (
+            _EXCLUDED_PRICE_PREFIX.search(prefix)
+            or _EXCLUDED_PRICE_SUFFIX.search(suffix)
+            or _PRICE_PER_AREA_SUFFIX.search(suffix)
+        ):
+            continue
         multiplier = unit_multipliers[match.group(3).casefold()]
-        amounts.append(float(match.group(1).replace(",", "")) * multiplier)
+        amounts_with_positions.append(
+            (start, float(match.group(1).replace(",", "")) * multiplier)
+        )
         if match.group(2):
-            amounts.append(float(match.group(2).replace(",", "")) * multiplier)
-    if amounts:
-        return amounts
+            amounts_with_positions.append(
+                (
+                    start,
+                    float(match.group(2).replace(",", "")) * multiplier,
+                )
+            )
 
-    currency_amounts = [
-        float(match.group(1).replace(",", ""))
-        for match in _CURRENCY_AMOUNT.finditer(value)
-    ]
-    if currency_amounts:
-        return currency_amounts
+    for match in _CURRENCY_AMOUNT.finditer(value):
+        start, end = match.span()
+        if any(left <= start and end <= right for left, right in covered_spans):
+            continue
+        prefix = value[max(0, start - 48) : start]
+        suffix = value[end : end + 48]
+        if (
+            _EXCLUDED_PRICE_PREFIX.search(prefix)
+            or _EXCLUDED_PRICE_SUFFIX.search(suffix)
+            or _PRICE_PER_AREA_SUFFIX.search(suffix)
+        ):
+            continue
+        amounts_with_positions.append(
+            (start, float(match.group(1).replace(",", "")))
+        )
+
+    if amounts_with_positions:
+        return list(
+            dict.fromkeys(amount for _, amount in sorted(amounts_with_positions))
+        )
 
     plain_amount = re.fullmatch(r"\s*(\d[\d,]*(?:\.\d+)?)\s*", value)
     return [float(plain_amount.group(1).replace(",", ""))] if plain_amount else []
@@ -613,12 +722,93 @@ def _explicit_counts(value: str, unit_pattern: str) -> list[int]:
     return list(dict.fromkeys(counts))
 
 
+def _non_location_constraint_decision(
+    result: Dict[str, Any], details: Dict[str, Any], criteria: Dict[str, Any]
+) -> tuple[str | None, str | None]:
+    """Return a confirmed non-location violation and the first missing fact."""
+    uncertain_reason = None
+    minimum_bedrooms = criteria.get("min_bedroom")
+    maximum_bedrooms = criteria.get("max_bedroom")
+    if minimum_bedrooms is not None or maximum_bedrooms is not None:
+        extracted_bedrooms = _explicit_counts(
+            details.get("bhk", ""), r"bhk|bed(?:room)?s?"
+        )
+        bedroom_values = extracted_bedrooms or _explicit_counts(
+            _listing_source_text(result), r"bhk|bed(?:room)?s?"
+        )
+        if not bedroom_values:
+            uncertain_reason = "bedroom_not_stated"
+        if bedroom_values:
+            all_below_minimum = (
+                minimum_bedrooms is not None
+                and max(bedroom_values) < int(minimum_bedrooms)
+            )
+            all_above_maximum = (
+                maximum_bedrooms is not None
+                and min(bedroom_values) > int(maximum_bedrooms)
+            )
+            if all_below_minimum:
+                return "bedroom_requirement_not_met", uncertain_reason
+            if all_above_maximum:
+                return "bedroom_range_exceeded", uncertain_reason
+            if len(bedroom_values) > 1:
+                uncertain_reason = uncertain_reason or "bedroom_range_overlaps_constraint"
+
+    minimum_bathrooms = criteria.get("min_bathroom")
+    if minimum_bathrooms is not None:
+        bathrooms = _extract_count(details.get("bathrooms", ""), r"bath(?:room)?s?")
+        if bathrooms is None:
+            uncertain_reason = uncertain_reason or "bathrooms_not_stated"
+        elif bathrooms < int(minimum_bathrooms):
+            return "bathroom_requirement_not_met", uncertain_reason
+
+    transaction_type = str(criteria.get("transaction_type") or "").casefold()
+    if transaction_type:
+        actual_transaction = details.get("transaction_type", "").casefold()
+        if not actual_transaction:
+            uncertain_reason = uncertain_reason or "transaction_type_not_stated"
+        if transaction_type == "sale" and actual_transaction and not any(
+            term in actual_transaction for term in ("sale", "sell", "purchase", "buy")
+        ):
+            return "transaction_type_mismatch", uncertain_reason
+        if transaction_type == "rent" and actual_transaction and not any(
+            term in actual_transaction for term in ("rent", "lease", "rental")
+        ):
+            return "transaction_type_mismatch", uncertain_reason
+
+    minimum_price = criteria.get("min_price")
+    maximum_price = criteria.get("max_price")
+    if minimum_price is not None or maximum_price is not None:
+        amounts = _price_amounts_in_rupees(details.get("price", "")) or (
+            _price_amounts_in_rupees(_listing_source_text(result))
+        )
+        if not amounts:
+            uncertain_reason = uncertain_reason or "price_not_stated_or_unparseable"
+        if amounts and minimum_price is not None and max(amounts) < float(minimum_price):
+            return "below_minimum_price", uncertain_reason
+        if amounts and maximum_price is not None and min(amounts) > float(maximum_price):
+            return "above_maximum_price", uncertain_reason
+        if amounts and (
+            (minimum_price is not None and min(amounts) < float(minimum_price))
+            or (maximum_price is not None and max(amounts) > float(maximum_price))
+        ):
+            uncertain_reason = uncertain_reason or "price_range_overlaps_constraint"
+
+    return None, uncertain_reason
+
+
 def _listing_match_status(
     result: Dict[str, Any], details: Dict[str, Any], criteria: Dict[str, Any]
 ) -> tuple[str, str | None, float | None]:
     title = result.get("title", "")
     if _CATEGORY_PAGE_TITLE.search(title) or _looks_like_category_page(result):
         return "rejected", "category_page", None
+
+    violation, non_location_uncertainty = _non_location_constraint_decision(
+        result, details, criteria
+    )
+    if violation:
+        return "rejected", violation, None
 
     exact_location = details.get("exact_location", "").strip()
     location = details.get("location_provenance") or {}
@@ -700,74 +890,7 @@ def _listing_match_status(
         or _contains_location_phrase(_listing_source_text(result), str(state))
     ):
         uncertain_reason = uncertain_reason or "state_not_in_source_location"
-
-    minimum_bedrooms = criteria.get("min_bedroom")
-    maximum_bedrooms = criteria.get("max_bedroom")
-    if minimum_bedrooms is not None or maximum_bedrooms is not None:
-        source_text = _listing_source_text(result)
-        bedroom_values = list(
-            dict.fromkeys(
-                _explicit_counts(details.get("bhk", ""), r"bhk|bed(?:room)?s?")
-                + _explicit_counts(source_text, r"bhk|bed(?:room)?s?")
-            )
-        )
-        if not bedroom_values:
-            uncertain_reason = uncertain_reason or "bedroom_not_stated"
-        if (
-            bedroom_values
-            and minimum_bedrooms is not None
-            and min(bedroom_values) < int(minimum_bedrooms)
-        ):
-            return "rejected", "bedroom_requirement_not_met", approx_distance_km
-        if (
-            bedroom_values
-            and maximum_bedrooms is not None
-            and max(bedroom_values) > int(maximum_bedrooms)
-        ):
-            return "rejected", "bedroom_range_exceeded", approx_distance_km
-        if len(bedroom_values) > 1:
-            uncertain_reason = uncertain_reason or "multiple_bedroom_configurations"
-
-    minimum_bathrooms = criteria.get("min_bathroom")
-    if minimum_bathrooms is not None:
-        bathrooms = _extract_count(
-            details.get("bathrooms", ""), r"bath(?:room)?s?"
-        )
-        if bathrooms is None:
-            uncertain_reason = uncertain_reason or "bathrooms_not_stated"
-        elif bathrooms < int(minimum_bathrooms):
-            return "rejected", "bathroom_requirement_not_met", approx_distance_km
-
-    transaction_type = str(criteria.get("transaction_type") or "").casefold()
-    if transaction_type:
-        actual_transaction = details.get("transaction_type", "").casefold()
-        if not actual_transaction:
-            uncertain_reason = uncertain_reason or "transaction_type_not_stated"
-        if transaction_type == "sale" and not any(
-            term in actual_transaction for term in ("sale", "sell", "purchase", "buy")
-        ) and actual_transaction:
-            return "rejected", "transaction_type_mismatch", approx_distance_km
-        if transaction_type == "rent" and not any(
-            term in actual_transaction for term in ("rent", "lease", "rental")
-        ) and actual_transaction:
-            return "rejected", "transaction_type_mismatch", approx_distance_km
-
-    minimum_price = criteria.get("min_price")
-    maximum_price = criteria.get("max_price")
-    if minimum_price is not None or maximum_price is not None:
-        source_text = _listing_source_text(result)
-        amounts = list(
-            dict.fromkeys(
-                _price_amounts_in_rupees(details.get("price", ""))
-                + _price_amounts_in_rupees(source_text)
-            )
-        )
-        if not amounts:
-            uncertain_reason = uncertain_reason or "price_not_stated_or_unparseable"
-        if amounts and minimum_price is not None and min(amounts) < float(minimum_price):
-            return "rejected", "below_minimum_price", approx_distance_km
-        if amounts and maximum_price is not None and max(amounts) > float(maximum_price):
-            return "rejected", "above_maximum_price", approx_distance_km
+    uncertain_reason = uncertain_reason or non_location_uncertainty
 
     if uncertain_reason:
         return "unverified", uncertain_reason, approx_distance_km
@@ -1339,6 +1462,7 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
         if source_fallback_used:
             extraction_failed = False
 
+        candidate_records = _dedupe_candidate_records(candidate_records)
         specific_listing_count = len(candidate_records)
 
         property_results = []
@@ -1424,6 +1548,8 @@ def search_criteria_agent(state: State, config=None) -> Dict[str, Any]:
                 property_results.append(item)
             else:
                 unverified_property_results.append(item)
+        property_results.sort(key=_property_result_rank, reverse=True)
+        unverified_property_results.sort(key=_property_result_rank, reverse=True)
         property_results = property_results[:_MAX_VERIFIED_PROPERTY_RESULTS]
         remaining_candidate_slots = max(
             0, _MAX_VERIFIED_PROPERTY_RESULTS - len(property_results)
